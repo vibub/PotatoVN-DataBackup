@@ -63,4 +63,27 @@ internal sealed class HostSettingsAccess(object settings, Assembly jsonAssembly)
         }
         await task;
     }
+
+    // 兼容旧版 SetToExport() 与 PotatoVN v1.10.3+ 的 SetToExport(ExportSettings? settings = null)。
+    // 反射 Invoke 不会自动补填可选参数默认值，按实际参数列表传默认值可同时兼容多版本及重载。
+    public static void InvokeSetToExport(object status)
+    {
+        MethodInfo[] candidates = status.GetType()
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(method => method.Name == "SetToExport" && !method.IsGenericMethodDefinition)
+            .ToArray();
+        MethodInfo? method = candidates.FirstOrDefault(candidate => candidate.GetParameters().Length == 0)
+            ?? candidates
+                .Where(candidate => candidate.GetParameters().All(parameter => parameter.IsOptional || parameter.HasDefaultValue))
+                .OrderBy(candidate => candidate.GetParameters().Length)
+                .FirstOrDefault();
+        if (method == null)
+            throw new MissingMethodException(status.GetType().FullName, "SetToExport");
+
+        ParameterInfo[] parameters = method.GetParameters();
+        object?[]? arguments = parameters.Length == 0
+            ? null
+            : parameters.Select(parameter => parameter.HasDefaultValue ? parameter.DefaultValue : Type.Missing).ToArray();
+        method.Invoke(status, arguments);
+    }
 }
