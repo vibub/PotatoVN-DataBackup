@@ -172,7 +172,12 @@ public sealed partial class SmokeApp
             search.Text = "";
             await Task.Delay(80);
             specific.IsChecked = false;
+            var multipleLocations = new GameSaveConfig { GameId = games[0].Id,
+                Locations = Enumerable.Range(1, 8).Select(index => new SaveLocation { RelativePath = $"save/slot{index}.sav", IsFile = true }).ToList() };
+            controller.Settings.SaveConfigs.Add(multipleLocations);
             saveGames.SelectedItem = saveGames.Items.OfType<ListViewItem>().Single(item => ((GameIdentity)item.Tag).Id == games[0].Id);
+            InvokeButton(FindButton(view, "重新检查存档位置"));
+            await WaitIdleAsync(view);
             ScrollViewer content = Field<ScrollViewer>(view, "_pageScroll");
             foreach (int width in new[] { 1080, 620 })
             {
@@ -180,12 +185,15 @@ public sealed partial class SmokeApp
                 _window!.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * scale), (int)(760 * scale)));
                 await Task.Delay(180);
                 Grid layout = Field<Grid>(view, "_saveGameLayout");
-                StackPanel details = Field<StackPanel>(view, "_saveGameDetails");
+                ScrollViewer details = Field<ScrollViewer>(view, "_saveGameDetailsScroll");
                 var detailsOffset = details.TransformToVisual(saveGames).TransformPoint(new Windows.Foundation.Point());
                 Check(width == 1080 ? detailsOffset.X > 300 && Math.Abs(detailsOffset.Y) < 1
                         : Math.Abs(detailsOffset.X) < 1 && detailsOffset.Y >= saveGames.ActualHeight,
                     "存档列表在宽窗口应左右分栏，窄窗口应上下排列。");
-                Check(saveGames.ActualHeight <= 361 && content.ScrollableWidth < 1, "大量游戏不能撑高选择列表或造成横向裁切。");
+                Check(saveGames.ActualHeight <= saveGames.MaxHeight + 1 && content.ScrollableWidth < 1, "大量游戏不能撑高选择列表或造成横向裁切。");
+                if (width == 1080)
+                    Check(Math.Abs(details.ActualHeight - saveGames.ActualHeight) < 1 && details.ScrollableHeight > 0,
+                        "多个存档位置应在右栏内部滚动，左右栏底部保持对齐。");
                 double top = layout.TransformToVisual(content).TransformPoint(new Windows.Foundation.Point()).Y + content.VerticalOffset;
                 content.ChangeView(null, Math.Max(0, top - 4), null, true);
                 await Task.Delay(100);
@@ -198,7 +206,8 @@ public sealed partial class SmokeApp
                 host.RequestedTheme = ElementTheme.Light;
                 host.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White);
             }
-            results.Add("PASS game-picker-responsive: 66 games; list height bounded; wide columns and narrow stacking; light/dark screenshots at 1080 and 620 DIP");
+            controller.Settings.SaveConfigs.Remove(multipleLocations);
+            results.Add("PASS game-picker-responsive: 66 games and eight save locations; aligned bounded wide columns and narrow stacking");
         }
         finally
         {

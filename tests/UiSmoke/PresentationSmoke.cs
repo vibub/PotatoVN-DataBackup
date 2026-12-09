@@ -42,8 +42,8 @@ public sealed partial class SmokeApp
         var add = (DropDownButton)FindButton(view, "添加存档位置");
         var menu = (MenuFlyout)add.Flyout;
         MenuFlyoutItem[] entries = menu.Items.OfType<MenuFlyoutItem>().ToArray();
-        Check(entries.Select(item => item.Text).SequenceEqual(new[] { "选择存档文件夹…", "选择存档文件…", "手动填写位置…" }),
-            "添加菜单应保留三种输入方式。");
+        Check(entries.Select(item => item.Text).SequenceEqual(new[] { "选择文件或文件夹…", "手动填写位置…" }),
+            "添加菜单应提供统一选择器与手动填写。");
         ListView locations = Field<ListView>(view, "_saveRoots");
         Button edit = FindButton(view, "编辑所选位置…");
         Button remove = FindButton(view, "移除所选位置");
@@ -57,7 +57,7 @@ public sealed partial class SmokeApp
         {
             menu.ShowAt(add);
             await Task.Delay(100);
-            var peer = new MenuFlyoutItemAutomationPeer(entries[2]);
+            var peer = new MenuFlyoutItemAutomationPeer(entries[1]);
             ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
             return await WaitDialogAsync(view, "添加存档位置");
         }
@@ -125,8 +125,56 @@ public sealed partial class SmokeApp
         InvokeButton(remove);
         InvokePrimary(await WaitDialogAsync(view, "移除存档位置"));
         await WaitIdleAsync(view);
+        string root = game.LocalDirectory!;
+        Directory.CreateDirectory(Path.Combine(root, "portable-data"));
+        File.WriteAllText(Path.Combine(root, "auto.sav"), "auto");
+        File.WriteAllText(Path.Combine(root, "manual.sav"), "manual");
+        async Task<ContentDialog> OpenPickerAsync()
+        {
+            add.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            menu.ShowAt(add);
+            await Task.Delay(100);
+            var peer = new MenuFlyoutItemAutomationPeer(entries[0]);
+            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+            return await WaitDialogAsync(view, "选择存档文件或文件夹");
+        }
+        int savesBeforePicker = controller.SaveCalls;
+        ContentDialog picker = await OpenPickerAsync();
+        Check(FindAll<TextBox>(picker).Single().Text == root, "选择器应从当前游戏目录打开。");
+        picker.Hide();
+        await WaitIdleAsync(view);
+        Check(controller.SaveCalls == savesBeforePicker, "取消混选不应保存。");
+        picker = await OpenPickerAsync();
+        ListView options = FindAll<ListView>(picker).Single();
+        string[] names = ["portable-data", "auto.sav", "manual.sav"];
+        ListViewItem Choice(ListView list, string name) => list.Items.OfType<ListViewItem>().Single(row =>
+            FindAll<TextBlock>((DependencyObject)row.Content).Any(text => text.Text == name));
+        foreach (string name in names) options.SelectedItems.Add(Choice(options, name));
+        options.SelectedItems.Add(Choice(options, "save"));
+        options.SelectedItems.Add(Choice(options, "size-check"));
+        InvokePrimary(picker);
+        ContentDialog batchWarning = await WaitDialogAsync(view, "检查所选存档大小");
+        Check(controller.SaveCalls == savesBeforePicker, "确认大小提醒前不应保存任何位置。");
+        batchWarning.Hide();
+        picker = await WaitDialogAsync(view, "选择存档文件或文件夹");
+        options = FindAll<ListView>(picker).Single();
+        Check(options.SelectedItems.Count == 5, "返回选择应保留文件和文件夹的勾选。");
+        options.SelectedItems.Remove(Choice(options, "size-check"));
+        await WaitForUiAsync(() => names.All(name => Choice(options, name).ActualHeight > 0), "混选列表应显示选中的文件和文件夹。");
+        await CaptureAsync(picker, "save-location-picker.png");
+        InvokePrimary(picker);
+        await WaitIdleAsync(view);
+        GameSaveConfig batchConfig = controller.Settings.SaveConfigs.Single(config => config.GameId == game.Id);
+        SaveLocation[] picked = batchConfig.Locations.Where(location => names.Contains(location.RelativePath)).ToArray();
+        Check(controller.SaveCalls == savesBeforePicker + 1 && picked.Length == 3 &&
+            picked.All(location => location.BaseKind == SaveBaseKind.GameRoot && location.IsFile == location.RelativePath.EndsWith(".sav")),
+            "一次混选应只保存一次，按项目各自的类型存成三条游戏相对路径。");
+        batchConfig.Locations.RemoveAll(location => names.Contains(location.RelativePath));
+        InvokeButton(FindButton(view, "重新检查存档位置"));
+        await WaitIdleAsync(view);
         page.ChangeView(null, 0, null, true);
         results.Add("PASS save-location-menu: navigation, cancel/add/remove, nested folder size warning, return/confirm, and green/yellow size badges");
+        results.Add("PASS save-location-mixed-picker: mixed file/folder selection, cancellation, size warning and back, duplicate skip, one write for distinct paths");
     }
 
     private async Task CheckPresentationAsync(BackupSettingsView view, DemoController controller, Grid host, Pivot navigation, List<string> results)

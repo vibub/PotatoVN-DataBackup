@@ -105,7 +105,7 @@ public sealed partial class PotatoHostAdapter : IBackupHost
             .Where(g => g != null).Select(g => g!.Uuid).ToHashSet();
         return (IReadOnlyList<GameIdentity>)_api.GetAllGames().Select(g => new GameIdentity
         {
-            Id = g.Uuid, Name = g.Name.Value ?? "未命名游戏", LocalDirectory = g.LocalPath,
+            Id = g.Uuid, Name = g.Name.Value ?? "未命名游戏", LocalDirectory = g.LocalPath, LocalExecutablePath = g.ExePath,
             IsRunning = running.Contains(g.Uuid),
             SourceIds = Enum.GetValues<RssType>().Distinct().Where(r => (int)r >= 0 && (int)r < g.Ids.Length && !string.IsNullOrWhiteSpace(g.Ids[(int)r]))
                 .ToDictionary(r => r.ToString(), r => g.Ids[(int)r]!)

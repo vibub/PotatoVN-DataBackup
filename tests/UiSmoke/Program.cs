@@ -127,6 +127,7 @@ public sealed partial class SmokeApp : Application
                     await Task.Delay(200);
                     await CheckGameSelectionAsync(view, controller, host, navigation, results);
                     await CheckSaveSuggestionAsync(view, controller, results);
+                    await CheckSaveLocationMenuAsync(view, controller, navigation, results);
                     await CheckPresentationAsync(view, controller, host, navigation, results);
                     await RunMatchingSmokeAsync(view, controller, results);
                     File.WriteAllLines(Path.Combine(Program.Output, "result.txt"), results);

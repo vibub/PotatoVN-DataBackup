@@ -267,25 +267,17 @@ public sealed class BackupController : IBackupUiController, IDisposable
         void AddCandidate(string path, string source)
         {
             if (!Path.IsPathFullyQualified(path) || (!File.Exists(path) && !Directory.Exists(path))) return;
-            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            string[] protectedRoots = [Path.GetPathRoot(full) ?? "", game.LocalDirectory ?? "",
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                Path.Combine(Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))!, "LocalLow"),
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)];
-            if (protectedRoots.Where(root => !string.IsNullOrWhiteSpace(root)).Any(root =>
-                    string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), full, StringComparison.OrdinalIgnoreCase))) return;
+            string full;
+            try { full = Path.TrimEndingDirectorySeparator(SaveArchiveService.ValidateTarget(path, game.LocalDirectory)); }
+            catch (InvalidDataException) { return; }
             if (candidates.Any(candidate => string.Equals(candidate.Path, full, StringComparison.OrdinalIgnoreCase))) return;
             candidates.Add(new SavePathSuggestion(full, File.Exists(full), source));
         }
         foreach (string path in _host.GetSuggestedSavePaths(gameId)) AddCandidate(path, "PotatoVN 提供的存档位置");
-        // 仅核对直接名为 save 的子文件夹，不扫描游戏文件，不自动加入备份。
         if (!string.IsNullOrWhiteSpace(game.LocalDirectory) && Directory.Exists(game.LocalDirectory))
             AddCandidate(Path.Combine(game.LocalDirectory, "save"), "游戏安装目录内的 save 文件夹（请确认）");
+        foreach (string path in SaveArchiveService.FindAppDataSaveDirectories(game))
+            AddCandidate(path, "AppData 中与游戏 EXE 同名的文件夹");
         return candidates;
     }
 

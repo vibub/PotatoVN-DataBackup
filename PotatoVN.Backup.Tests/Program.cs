@@ -19,7 +19,7 @@ internal static partial class EngineTests
 {
     private static readonly string Root = Path.Combine(Path.GetTempPath(), "PotatoVNBackupTests", Guid.NewGuid().ToString("N"));
     private static int _passed;
-    private const int ExpectedChecks = 43;
+    private const int ExpectedChecks = 44;
     public static async Task<int> RunAsync(bool includeIncrementalGc = true)
     {
         int expectedChecks = ExpectedChecks - (includeIncrementalGc ? 0 : 3);
@@ -39,6 +39,7 @@ internal static partial class EngineTests
             await Test("部分分类恢复保留范围外关联", CategoryScopeAsync);
             await Test("ZIP穿越、重复路径与备用数据流被拒绝", InvalidZipAsync);
             await Test("存档多位置、重复恢复与明确回退", SavesRoundTripAsync);
+            await Test("AppData 存档按 EXE 名匹配直属及工作室子目录", AppDataSaveCandidatesAsync);
             await Test("缺失及空存档不生成替代版本", MissingSaveAsync);
             await Test("待恢复区按引用清理且不影响实际存档", PendingCleanupAsync);
             await Test("损坏暂存包不写入现有存档", CorruptSaveAsync);
@@ -78,6 +79,34 @@ internal static partial class EngineTests
         }
         catch (Exception e) { Console.Error.WriteLine(e); Console.Error.WriteLine("测试数据保留于 " + Root); return 1; }
         finally { if (_passed == expectedChecks && Directory.Exists(Root)) Directory.Delete(Root, true); }
+    }
+
+    private static Task AppDataSaveCandidatesAsync()
+    {
+        const string name = "サンプルゲーム";
+        string installation = Work();
+        string exe = Path.Combine(installation, name + ".EXE");
+        File.WriteAllText(exe, "");
+        GameIdentity game = Game(directory: installation);
+        game.LocalExecutablePath = exe;
+        string roaming = Work();
+        string local = Work();
+        string localLow = Work();
+        string direct = Directory.CreateDirectory(Path.Combine(roaming, name)).FullName;
+        string studio = Directory.CreateDirectory(Path.Combine(localLow, "Studio", name)).FullName;
+        Directory.CreateDirectory(Path.Combine(local, "Studio", "ExtraDepth", name));
+        Directory.CreateDirectory(Path.Combine(local, "Studio", name + "-trial"));
+        File.WriteAllText(Path.Combine(local, name), "");
+        string[] roots = [roaming, local, localLow];
+        var expected = new[] { direct, studio }.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Check(expected.SetEquals(SaveArchiveService.FindAppDataSaveDirectories(game, roots)), "应只匹配同名的直属及工作室子目录。");
+        Check(!JsonSerializer.SerializeToElement(game).TryGetProperty(nameof(GameIdentity.LocalExecutablePath), out _),
+            "本机 EXE 路径不应写入备份身份。");
+        game.LocalExecutablePath = null;
+        Check(expected.SetEquals(SaveArchiveService.FindAppDataSaveDirectories(game, roots)), "未指定 EXE 时应识别安装目录唯一的 EXE。");
+        File.WriteAllText(Path.Combine(installation, "uninstaller.exe"), "");
+        Check(!SaveArchiveService.FindAppDataSaveDirectories(game, roots).Any(), "存在多个未指定的 EXE 时不应猜测。");
+        return Task.CompletedTask;
     }
 
     private static async Task ProtectedTargetsAsync()
