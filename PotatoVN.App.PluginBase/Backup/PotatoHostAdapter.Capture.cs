@@ -67,7 +67,7 @@ public sealed partial class PotatoHostAdapter
             object? liveStatus = await _portableSettings.ReadValueAsync("dataStatus", statusType, isLarge: true);
             object importStatus = liveStatus != null ? statusType.GetMethod("Clone")!.Invoke(liveStatus, null)! :
                 Activator.CreateInstance(statusType)!;
-            statusType.GetMethod("SetToExport")!.Invoke(importStatus, null);
+            HostSettingsAccess.InvokeSetToExport(importStatus);
             documents["data.dataStatus.json"] = writer.Serialize(importStatus);
 
             if (_hostAssembly.GetType("GalgameManager.Models.PageSettings") != null)

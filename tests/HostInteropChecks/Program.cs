@@ -105,8 +105,9 @@ try
         Console.WriteLine("PASS host-context import snapshot reads typed page settings and large custom order");
     }
     finally { jsonContext.Unload(); }
+    CheckSetToExportCompat();
     CheckPluginStorage(root);
-    int checks = CheckCrossVolumePluginStorage(root) ? 13 : 12;
+    int checks = CheckCrossVolumePluginStorage(root) ? 14 : 13;
     Console.WriteLine($"PASS {checks} host interop checks; synthetic data only");
     return 0;
 }
@@ -208,6 +209,26 @@ static bool CheckCrossVolumePluginStorage(string root)
     }
     finally { if (Directory.Exists(portable)) Directory.Delete(portable, recursive: true); }
 }
+static void CheckSetToExportCompat()
+{
+    var legacy = new SyntheticLegacySettingStatus();
+    HostSettingsAccess.InvokeSetToExport(legacy);
+    Check(legacy.Called, "旧版 0 参 SetToExport 未被调用");
+
+    var v1103 = new SyntheticOptionalArgSettingStatus();
+    bool legacyReflectFailed = false;
+    try { typeof(SyntheticOptionalArgSettingStatus).GetMethod("SetToExport")!.Invoke(v1103, null); }
+    catch (TargetParameterCountException) { legacyReflectFailed = true; }
+    Check(legacyReflectFailed, "未复现 v1.10.3 可选参数 SetToExport 的 TargetParameterCountException");
+    HostSettingsAccess.InvokeSetToExport(v1103);
+    Check(v1103.Called && v1103.ReceivedSettings == null, "v1.10.3 带可选参数的 SetToExport 未按默认值成功调用");
+
+    var overloaded = new SyntheticOverloadedSettingStatus();
+    HostSettingsAccess.InvokeSetToExport(overloaded);
+    Check(overloaded.CalledParameterless, "多重载 SetToExport 应优先调用无参重载且不抛 AmbiguousMatchException");
+
+    Console.WriteLine("PASS SetToExport compatibility across legacy, optional-parameter (v1.10.3+), and overloaded hosts");
+}
 static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
@@ -244,4 +265,25 @@ public sealed class SyntheticHostSettings
     { Values[key] = Newtonsoft.Json.JsonConvert.SerializeObject(value); return Task.CompletedTask; }
     public Task RemoveSettingAsync(string key, bool isLarge = false) { Values.Remove(key); return Task.CompletedTask; }
     public int ReadLanguage() => Values.TryGetValue("language", out string? raw) ? (int)Newtonsoft.Json.JsonConvert.DeserializeObject<SyntheticLanguage>(raw) : 0;
+}
+public sealed class SyntheticLegacySettingStatus
+{
+    public bool Called { get; private set; }
+    public void SetToExport() => Called = true;
+}
+public sealed class SyntheticOptionalArgSettingStatus
+{
+    public bool Called { get; private set; }
+    public object? ReceivedSettings { get; private set; } = new();
+    public void SetToExport(object? settings = null)
+    {
+        Called = true;
+        ReceivedSettings = settings;
+    }
+}
+public sealed class SyntheticOverloadedSettingStatus
+{
+    public bool CalledParameterless { get; private set; }
+    public void SetToExport() => CalledParameterless = true;
+    public void SetToExport(object? settings) => throw new InvalidOperationException("不应优先调用带参重载");
 }
