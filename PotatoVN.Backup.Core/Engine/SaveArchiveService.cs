@@ -2,7 +2,7 @@ using System.IO.Compression;
 
 namespace PotatoVN.Backup.Core.Engine;
 
-public static class SaveArchiveService
+public static partial class SaveArchiveService
 {
     private static IEnumerable<(SaveBaseKind Kind, string Root)> UserRoots()
     {
@@ -11,43 +11,6 @@ public static class SaveArchiveService
         yield return (SaveBaseKind.LocalAppData, local);
         yield return (SaveBaseKind.LocalLow, Path.GetDirectoryName(local) is string appData ? Path.Combine(appData, "LocalLow") : "");
         yield return (SaveBaseKind.Documents, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
-    }
-
-    public static IEnumerable<string> FindAppDataSaveDirectories(GameIdentity game, IEnumerable<string>? appDataRoots = null)
-    {
-        if (!Directory.Exists(game.LocalDirectory)) yield break;
-        var options = new EnumerationOptions
-        {
-            AttributesToSkip = FileAttributes.ReparsePoint,
-            IgnoreInaccessible = true,
-            MatchCasing = MatchCasing.CaseInsensitive
-        };
-        string? executable = game.LocalExecutablePath;
-        if (string.IsNullOrWhiteSpace(executable))
-        {
-            string[] executables = Directory.EnumerateFiles(game.LocalDirectory!, "*.exe", options).Take(2).ToArray();
-            if (executables.Length != 1) yield break;
-            executable = executables[0];
-        }
-        if (!string.Equals(Path.GetExtension(executable), ".exe", StringComparison.OrdinalIgnoreCase)) yield break;
-        string name = Path.GetFileNameWithoutExtension(executable);
-        if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) yield break;
-
-        appDataRoots ??= UserRoots().Where(root => root.Kind != SaveBaseKind.Documents).Select(root => root.Root);
-        foreach (string root in appDataRoots.Where(Directory.Exists))
-        {
-            foreach (string folder in Directory.EnumerateDirectories(root, "*", options))
-            {
-                if (string.Equals(Path.GetFileName(folder), name, StringComparison.OrdinalIgnoreCase))
-                    yield return folder;
-                else
-                {
-                    var match = new DirectoryInfo(Path.Combine(folder, name));
-                    if (match.Exists && (match.Attributes & FileAttributes.ReparsePoint) == 0)
-                        yield return match.FullName;
-                }
-            }
-        }
     }
 
     public static SaveLocation Describe(string path, string? gameRoot, bool isFile)

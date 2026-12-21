@@ -19,7 +19,7 @@ internal static partial class EngineTests
 {
     private static readonly string Root = Path.Combine(Path.GetTempPath(), "PotatoVNBackupTests", Guid.NewGuid().ToString("N"));
     private static int _passed;
-    private const int ExpectedChecks = 44;
+    private const int ExpectedChecks = 48;
     public static async Task<int> RunAsync(bool includeIncrementalGc = true)
     {
         int expectedChecks = ExpectedChecks - (includeIncrementalGc ? 0 : 3);
@@ -40,6 +40,10 @@ internal static partial class EngineTests
             await Test("ZIP穿越、重复路径与备用数据流被拒绝", InvalidZipAsync);
             await Test("存档多位置、重复恢复与明确回退", SavesRoundTripAsync);
             await Test("AppData 存档按 EXE 名匹配直属及工作室子目录", AppDataSaveCandidatesAsync);
+            await Test("存档目录覆盖常见名称与引擎结构并去重", SaveFolderCandidatesAsync);
+            await Test("根目录散存档只采集确认文件并保留相对位置", LooseSaveCandidatesAsync);
+            await Test("通用启动程序按多语言标题匹配系统目录", NamedSaveCandidatesAsync);
+            await Test("引擎元数据匹配专用目录并排除日志和许可", EngineTitleCandidatesAsync);
             await Test("缺失及空存档不生成替代版本", MissingSaveAsync);
             await Test("待恢复区按引用清理且不影响实际存档", PendingCleanupAsync);
             await Test("损坏暂存包不写入现有存档", CorruptSaveAsync);

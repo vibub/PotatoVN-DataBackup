@@ -47,6 +47,7 @@ public sealed partial class BackupSettingsView
     private readonly Grid _saveGameBrowser = new();
     private Guid? _coverGameId;
     private readonly StackPanel _saveSuggestions = Stack(8);
+    private CancellationTokenSource? _saveScan;
 
     private void BuildSaveLocationControls(StackPanel panel)
     {
@@ -111,7 +112,7 @@ public sealed partial class BackupSettingsView
             item.Click += async (_, _) => await RunAsync(add, successMessage: "存档位置已保存。");
             addMenu.Items.Add(item);
         }
-        AddChoice("选择文件或文件夹…", AddPickedSaveLocationsAsync);
+        AddChoice("选择文件或文件夹…", ct => AddPickedSaveLocationsAsync(ct));
         AddChoice("手动填写位置…", ct => EditSaveLocationAsync(null, ct: ct));
         var addLocation = new DropDownButton { Content = "添加存档位置", Flyout = addMenu };
         _operationControls.Add((addLocation, () => _saveGameId != null));
@@ -177,15 +178,17 @@ public sealed partial class BackupSettingsView
         unconfigured.Unchecked += (_, _) => refresh();
     }
 
-    private async Task AddPickedSaveLocationsAsync(CancellationToken ct)
+    private async Task AddPickedSaveLocationsAsync(CancellationToken ct, IReadOnlyList<PickedSavePath>? suggested = null)
     {
         if (_saveGameId is not Guid gameId) throw new InvalidOperationException("请先选择一个游戏。");
         GameIdentity game = _controller.GetGames().First(item => item.Id == gameId);
         GameSaveConfig? config = _controller.Settings.SaveConfigs.FirstOrDefault(item => item.GameId == gameId);
-        IReadOnlyList<PickedSavePath> paths = [];
+        IReadOnlyList<PickedSavePath> paths = suggested ?? [];
+        string? initialDirectory = game.LocalDirectory;
         while (true)
         {
-            paths = await PickSavePathsAsync(paths.Count == 0 ? game.LocalDirectory : _lastSavePickerDirectory, paths);
+            paths = await PickSavePathsAsync(initialDirectory, paths);
+            initialDirectory = _lastSavePickerDirectory;
             if (paths.Count == 0) return;
             var configured = (config?.Locations ?? []).Select(location => SaveLocationPath(location, game))
                 .OfType<string>().Select(NormalizeSavePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -271,6 +274,7 @@ public sealed partial class BackupSettingsView
     {
         string? selectedLocation = (_saveRoots.SelectedItem as ListViewItem)?.Tag is SaveLocationChoice previous ? previous.Location.Id : null;
         _saveRoots.Items.Clear();
+        _saveScan?.Cancel();
         _saveSuggestions.Children.Clear();
         RenderSaveGameChoices();
         _saveGameDetailsScroll.Visibility = _saveGameId == null ? Visibility.Collapsed : Visibility.Visible;
@@ -288,17 +292,11 @@ public sealed partial class BackupSettingsView
             count == 0 ? StatusTone.Neutral : StatusTone.Success));
         if (!Directory.Exists(game?.LocalDirectory)) _saveGameBadges.Children.Add(StatusBadge("未关联", StatusTone.Warning));
         RefreshGameCover(gameId);
-        var configuredPaths = (config?.Locations ?? new List<SaveLocation>())
+        var configuredPaths = (config?.Locations ?? [])
             .Select(location => SaveLocationPath(location, game)).Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path!))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        IReadOnlyList<SavePathSuggestion> suggestions = _controller.GetSavePathSuggestions(gameId);
-        SavePathSuggestion[] available = suggestions
-            .Where(candidate => !configuredPaths.Contains(Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path))))
-            .DistinctBy(candidate => Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)), StringComparer.OrdinalIgnoreCase).ToArray();
-        _saveLocationHint.Text = count == 0
-            ? available.Length > 0 ? $"{available.Length} 个候选位置待确认" : "添加存档文件夹或文件。"
-            : "";
-        _saveLocationHint.Visibility = string.IsNullOrEmpty(_saveLocationHint.Text) ? Visibility.Collapsed : Visibility.Visible;
+        _saveLocationHint.Text = "正在检查存档位置…";
+        _saveLocationHint.Visibility = Visibility.Visible;
         _saveRoots.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (config != null)
             foreach (SaveLocation location in config.Locations)
@@ -316,11 +314,57 @@ public sealed partial class BackupSettingsView
         _saveRoots.SelectedItem = _saveRoots.Items.OfType<ListViewItem>()
             .FirstOrDefault(row => row.Tag is SaveLocationChoice choice && choice.Location.Id == selectedLocation);
         RefreshOperationControls();
-        if (available.Length > 0) _saveSuggestions.Children.Add(SectionHeading("候选位置"));
+        if (game != null) _ = LoadSaveSuggestionsAsync(game, configuredPaths);
+        else _saveLocationHint.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task LoadSaveSuggestionsAsync(GameIdentity game, HashSet<string> configuredPaths)
+    {
+        using var scan = new CancellationTokenSource();
+        _saveScan = scan;
+        try
+        {
+            var suggestions = await _controller.GetSavePathSuggestionsAsync(game, scan.Token);
+            // 即使上一轮已完成磁盘扫描，切换游戏或重新检查后也不能展示过期结果。
+            if (scan.IsCancellationRequested || _saveGameId != game.Id) return;
+            var available = suggestions.Where(item => !configuredPaths.Contains(NormalizeSavePath(item.Path)))
+                .DistinctBy(item => NormalizeSavePath(item.Path), StringComparer.OrdinalIgnoreCase).ToArray();
+            _saveLocationHint.Text = available.Length > 0 ? $"{available.Length} 个候选位置待确认"
+                : configuredPaths.Count == 0 ? "添加存档文件夹或文件。" : "";
+            _saveLocationHint.Visibility = _saveLocationHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ShowSaveSuggestions(game, available);
+        }
+        catch (OperationCanceledException) when (scan.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (!scan.IsCancellationRequested) _saveLocationHint.Text = $"无法检查存档位置。{error.Message}";
+        }
+        finally
+        {
+            if (_saveScan == scan) _saveScan = null;
+        }
+    }
+
+    private void ShowSaveSuggestions(GameIdentity game, SavePathSuggestion[] available)
+    {
+        if (available.Length == 0) return;
+        _saveSuggestions.Children.Add(SectionHeading("候选位置"));
+        string? root = game.LocalDirectory == null ? null : NormalizeSavePath(game.LocalDirectory);
+        var looseFiles = available.Where(item => item.IsFile &&
+            string.Equals(Path.GetDirectoryName(item.Path), root, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (looseFiles.Length > 1)
+        {
+            // 共用混合选择器、大小提醒和一次保存流程，不将游戏根目录加入配置。
+            var files = looseFiles.Select(item => new PickedSavePath(item.Path, true)).ToArray();
+            _saveSuggestions.Children.Add(SecondaryText($"游戏根目录内有 {files.Length} 个候选存档文件。"));
+            _saveSuggestions.Children.Add(ActionButton("检查并批量添加…", ct => AddPickedSaveLocationsAsync(ct, files), trackBusy: false));
+            available = available.Except(looseFiles).ToArray();
+        }
         foreach (SavePathSuggestion candidate in available)
         {
             var suggestion = Stack(4);
             suggestion.Children.Add(StatusBadge(candidate.IsFile ? "候选文件" : "候选文件夹", StatusTone.Info));
+            suggestion.Children.Add(SecondaryText(candidate.Source));
             suggestion.Children.Add(PathText(candidate.Path));
             var add = new Button { Content = "检查并添加…" };
             add.Click += async (_, _) => await RunAsync(ct => EditSaveLocationAsync(null, candidate.Path, candidate.IsFile, ct), successMessage: "存档位置已加入备份。");

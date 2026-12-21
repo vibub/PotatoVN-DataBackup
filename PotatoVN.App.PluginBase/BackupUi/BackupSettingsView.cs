@@ -47,6 +47,7 @@ public sealed partial class BackupSettingsView : UserControl
     private CancellationTokenSource? _operationCts;
     private FrameworkElement? _viewportHost;
     private bool _subscribed;
+    private bool _resumeSaveScan;
     private bool _loading;
     private bool _settingsDirty;
     private bool _operationDismissed;
@@ -137,6 +138,8 @@ public sealed partial class BackupSettingsView : UserControl
         Loaded += OnLoaded;
         Unloaded += (_, _) =>
         {
+            _resumeSaveScan = _saveScan != null;
+            _saveScan?.Cancel();
             _feedbackTimer.Stop();
             _feedback.IsOpen = false;
             if (_subscribed) _controller.StateChanged -= ControllerStateChanged;
@@ -173,6 +176,7 @@ public sealed partial class BackupSettingsView : UserControl
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
+        if (_resumeSaveScan) { _resumeSaveScan = false; RefreshSaveLocations(); }
         if (!_subscribed)
         {
             _controller.StateChanged += ControllerStateChanged;

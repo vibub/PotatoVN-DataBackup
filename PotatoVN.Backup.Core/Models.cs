@@ -76,6 +76,7 @@ public sealed class GameIdentity
     public Dictionary<string, string> SourceIds { get; set; } = [];
     [JsonIgnore] public string? LocalDirectory { get; set; }
     [JsonIgnore] public string? LocalExecutablePath { get; set; }
+    [JsonIgnore] public string?[] LocalSaveNames { get; set; } = [];
     [JsonIgnore] public bool IsRunning { get; set; }
 }
 

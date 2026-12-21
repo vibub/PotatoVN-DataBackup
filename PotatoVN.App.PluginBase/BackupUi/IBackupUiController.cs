@@ -12,7 +12,7 @@ public interface IBackupUiController
     BackupSettings Settings { get; }
     IReadOnlyList<GameIdentity> GetGames();
     string? GetGameCoverPath(Guid gameId) => null;
-    IReadOnlyList<SavePathSuggestion> GetSavePathSuggestions(Guid gameId) => Array.Empty<SavePathSuggestion>();
+    Task<IReadOnlyList<SavePathSuggestion>> GetSavePathSuggestionsAsync(GameIdentity game, CancellationToken ct);
     IReadOnlyList<PendingRestore> GetPending();
     long PendingBytes { get; }
     bool IsBusy { get; }
@@ -41,5 +41,3 @@ public sealed record LocalLibrary(Guid Id, string Name, string Path, LibraryKind
 {
     public override string ToString() => $"{Name} · {Path}";
 }
-
-public sealed record SavePathSuggestion(string Path, bool IsFile, string Source);

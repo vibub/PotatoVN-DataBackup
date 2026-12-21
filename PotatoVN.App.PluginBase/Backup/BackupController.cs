@@ -259,26 +259,10 @@ public sealed class BackupController : IBackupUiController, IDisposable
         finally { _current = null; IsBusy = false; BackupProgressPercent = null; _gate.Release(); Changed(); }
     }
 
-    public IReadOnlyList<SavePathSuggestion> GetSavePathSuggestions(Guid gameId)
+    public Task<IReadOnlyList<SavePathSuggestion>> GetSavePathSuggestionsAsync(GameIdentity game, CancellationToken ct)
     {
-        GameIdentity? game = GetGames().FirstOrDefault(item => item.Id == gameId);
-        if (game == null) return Array.Empty<SavePathSuggestion>();
-        var candidates = new List<SavePathSuggestion>();
-        void AddCandidate(string path, string source)
-        {
-            if (!Path.IsPathFullyQualified(path) || (!File.Exists(path) && !Directory.Exists(path))) return;
-            string full;
-            try { full = Path.TrimEndingDirectorySeparator(SaveArchiveService.ValidateTarget(path, game.LocalDirectory)); }
-            catch (InvalidDataException) { return; }
-            if (candidates.Any(candidate => string.Equals(candidate.Path, full, StringComparison.OrdinalIgnoreCase))) return;
-            candidates.Add(new SavePathSuggestion(full, File.Exists(full), source));
-        }
-        foreach (string path in _host.GetSuggestedSavePaths(gameId)) AddCandidate(path, "PotatoVN 提供的存档位置");
-        if (!string.IsNullOrWhiteSpace(game.LocalDirectory) && Directory.Exists(game.LocalDirectory))
-            AddCandidate(Path.Combine(game.LocalDirectory, "save"), "游戏安装目录内的 save 文件夹（请确认）");
-        foreach (string path in SaveArchiveService.FindAppDataSaveDirectories(game))
-            AddCandidate(path, "AppData 中与游戏 EXE 同名的文件夹");
-        return candidates;
+        var hostPaths = _host.GetSuggestedSavePaths(game.Id);
+        return Task.Run(() => SaveArchiveService.FindSavePathSuggestions(game, hostPaths, ct), ct);
     }
 
     public void ScheduleGameExit()

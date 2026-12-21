@@ -682,7 +682,68 @@ public sealed partial class SmokeApp : Application
             "重复添加及路径尾分隔符变化不应写配置或增加位置。");
         duplicateDialog.Hide();
         await duplicate;
+        await CheckLooseSaveSuggestionsAsync(view, controller, results);
         results.Add("PASS save-path-deduplication: trailing separator candidates collapse; configured candidate disappears; repeated manual add is rejected without writes");
+    }
+
+    private static async Task CheckLooseSaveSuggestionsAsync(BackupSettingsView view, DemoController controller, List<string> results)
+    {
+        var game = controller.GetGames()[0];
+        var config = controller.Settings.SaveConfigs.Single(c => c.GameId == game.Id);
+        string original = game.LocalDirectory!;
+        string root = Directory.CreateDirectory(Path.Combine(original, "loose")).FullName;
+        string[] names = ["story_sf.sav", "story_tyrano_auto_save.sav", "story_tyrano_data.sav"];
+        foreach (var file in names.Append("snapshot_blob.bin")) File.WriteAllText(Path.Combine(root, file), "demo");
+        var pending = new TaskCompletionSource<IReadOnlyList<SavePathSuggestion>>();
+        CancellationToken previous = default;
+        int calls = 0;
+        controller.SuggestionsOverride = (selected, token) =>
+        {
+            if (++calls == 1) { previous = token; return pending.Task; }
+            return Task.Run(() => SaveArchiveService.FindSavePathSuggestions(selected, [], token, [], ""), token);
+        };
+        try
+        {
+            game.LocalDirectory = root;
+            InvokeButton(FindButton(view, "重新检查存档位置"));
+            await WaitIdleAsync(view);
+            ListView games = Field<ListView>(view, "_saveGame");
+            games.SelectedItem = games.Items.OfType<ListViewItem>().Single(row => ((GameIdentity)row.Tag).Id != game.Id);
+            Check(previous.IsCancellationRequested, "切换游戏必须取消旧检测。");
+            games.SelectedItem = games.Items.OfType<ListViewItem>().Single(row => ((GameIdentity)row.Tag).Id == game.Id);
+            await WaitForUiAsync(() => FindAll<Button>(view).Any(b => Equals(b.Content, "检查并批量添加…")), "没有显示散存档候选。");
+            pending.SetResult([new SavePathSuggestion(Path.Combine(root, "stale.sav"), true, "过期候选")]);
+            await Task.Delay(100);
+            Check(!FindAll<Button>(view).Any(b => Equals(b.Content, "检查并添加…")), "过期结果不得混入新候选。");
+            int before = controller.SaveCalls;
+            InvokeButton(FindButton(view, "检查并批量添加…"));
+            var picker = await WaitDialogAsync(view, "选择存档文件或文件夹");
+            var list = FindAll<ListView>(picker).Single();
+            Check(list.SelectedItems.Count == names.Length && list.SelectedItems.OfType<ListViewItem>().All(row =>
+                FindAll<TextBlock>((DependencyObject)row.Content).Any(text => names.Contains(text.Text))),
+                "必须只预选根目录内的三个存档文件。");
+            picker.Hide();
+            await WaitIdleAsync(view);
+            Check(before == controller.SaveCalls, "取消散存档候选不应保存。");
+            InvokeButton(FindButton(view, "检查并批量添加…"));
+            picker = await WaitDialogAsync(view, "选择存档文件或文件夹");
+            list = FindAll<ListView>(picker).Single();
+            list.SelectedItems.RemoveAt(0);
+            InvokePrimary(picker);
+            await WaitIdleAsync(view);
+            await WaitForUiAsync(() => FindAll<Button>(view).Any(b => Equals(b.Content, "检查并添加…")), "未确认的文件应保留为单个候选。");
+            Check(controller.SaveCalls == before + 1 && config.Locations.Count(l => l.IsFile && l.BaseKind == SaveBaseKind.GameRoot &&
+                names.Contains(l.RelativePath)) == 2, "只能一次保存用户选中的两个散存档。");
+            results.Add("PASS loose-save-candidates: real discovery, stale scan cancellation, preselection, cancel, subset and remaining candidate");
+        }
+        finally
+        {
+            controller.SuggestionsOverride = null;
+            game.LocalDirectory = original;
+            config.Locations.RemoveAll(l => names.Contains(l.RelativePath));
+            InvokeButton(FindButton(view, "重新检查存档位置"));
+            await WaitIdleAsync(view);
+        }
     }
 
     private async Task CheckFirstRunSettingsAsync(StackPanel hostPanel, BackupSettingsView originalView, List<string> results)
@@ -942,10 +1003,15 @@ internal sealed class DemoController : IBackupUiController
     public string? GetGameCoverPath(Guid gameId) => gameId == _games[0].Id
         ? CoverOverride ?? Path.Combine(AppContext.BaseDirectory, "sample-cover.jpg") : null;
     public IReadOnlyList<GameIdentity> GetGames() => _games;
-    public IReadOnlyList<SavePathSuggestion> GetSavePathSuggestions(Guid gameId) => gameId == _games[0].Id
-        ? [new SavePathSuggestion(Path.Combine(_games[0].LocalDirectory!, "save"), false, "隔离宿主检测候选"),
-            new SavePathSuggestion(Path.Combine(_games[0].LocalDirectory!, "save") + Path.DirectorySeparatorChar, false, "尾分隔符相同路径候选")]
-        : [];
+    public Func<GameIdentity, CancellationToken, Task<IReadOnlyList<SavePathSuggestion>>>? SuggestionsOverride { get; set; }
+    public Task<IReadOnlyList<SavePathSuggestion>> GetSavePathSuggestionsAsync(GameIdentity game, CancellationToken ct)
+    {
+        if (SuggestionsOverride != null) return SuggestionsOverride(game, ct);
+        return Task.FromResult<IReadOnlyList<SavePathSuggestion>>(game.Id == _games[0].Id
+            ? [new SavePathSuggestion(Path.Combine(_games[0].LocalDirectory!, "save"), false, "隔离宿主检测候选"),
+                new SavePathSuggestion(Path.Combine(_games[0].LocalDirectory!, "save") + Path.DirectorySeparatorChar, false, "尾分隔符相同路径候选")]
+            : []);
+    }
     public bool ShowEmptyPending { get; set; }
     public IReadOnlyList<PendingRestore> GetPending() => ShowEmptyPending ? Array.Empty<PendingRestore>() : _pending;
     public long PendingBytes => 1024 * 1024 * 12;
