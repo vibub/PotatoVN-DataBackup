@@ -140,6 +140,7 @@ public sealed partial class BackupSettingsView : UserControl
         {
             _resumeSaveScan = _saveScan != null;
             _saveScan?.Cancel();
+            _candidateScan?.Cancel();
             _feedbackTimer.Stop();
             _feedback.IsOpen = false;
             if (_subscribed) _controller.StateChanged -= ControllerStateChanged;
@@ -176,6 +177,7 @@ public sealed partial class BackupSettingsView : UserControl
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
+        if (_saveGameCandidates.IsChecked == true) RefreshCandidateFilter();
         if (_resumeSaveScan) { _resumeSaveScan = false; RefreshSaveLocations(); }
         if (!_subscribed)
         {

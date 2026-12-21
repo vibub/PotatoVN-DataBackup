@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using PotatoVN.App.PluginBase.BackupUi;
 using PotatoVN.Backup.Core;
+using PotatoVN.Backup.Core.Engine;
 
 namespace UiSmoke;
 
@@ -32,6 +33,7 @@ public sealed partial class SmokeApp
         CheckBox configured = Field<CheckBox>(view, "_saveGameConfigured");
         CheckBox unconfigured = Field<CheckBox>(view, "_saveGameUnconfigured");
         CheckBox local = Field<CheckBox>(view, "_saveGameLocal");
+        CheckBox candidates = Field<CheckBox>(view, "_saveGameCandidates");
         try
         {
             InvokeButton(FindButton(view, "刷新游戏列表"));
@@ -118,6 +120,18 @@ public sealed partial class SmokeApp
             results.Add("PASS scope-save-filters: configured and unconfigured are exclusive; search and selected-only combine; bulk actions preserve hidden selections");
 
             ListView saveGames = Field<ListView>(view, "_saveGame");
+            search.Text = "星空の旅 星夜旅程 ＳｔａｒｌｉｇｈｔＲｕｎｎｅｒ synthetic-game";
+            await WaitForUiAsync(() => list.Items.Count == 1 && ((GameIdentity)((ListViewItem)list.Items[0]).Tag).Id == games[0].Id,
+                "备份搜索应同时匹配日文原名、中文名、全角 EXE 和目录名。");
+            Check(selected.SetEquals(previouslySelected), "按别名筛选不得变更已选 ID。");
+            search.Text = "";
+            saveSearch.Text = "夜の図書館";
+            await WaitForUiAsync(() => saveGames.Items.Count == 1 && ((GameIdentity)((ListViewItem)saveGames.Items[0]).Tag).Id == games[1].Id,
+                "缺少安装目录及中文名的游戏应可按原名搜索。");
+            saveSearch.Text = "繁星之旅 starlightrunner.exe";
+            await WaitForUiAsync(() => saveGames.Items.Count == 1 && ((GameIdentity)((ListViewItem)saveGames.Items[0]).Tag).Id == games[0].Id,
+                "存档搜索应包含旧中文名和启动程序文件名。");
+            results.Add("PASS game-search-aliases: multilingual titles, legacy name, EXE, folder, missing fields and preserved selection");
             saveSearch.Text = "甲组";
             await WaitForUiAsync(() => saveGames.Items.Count == 32 && saveGames.Items.OfType<ListViewItem>()
                 .All(item => ((GameIdentity)item.Tag).Name.StartsWith("甲组")), "存档甲组筛选未更新。");
@@ -178,6 +192,44 @@ public sealed partial class SmokeApp
             saveGames.SelectedItem = saveGames.Items.OfType<ListViewItem>().Single(item => ((GameIdentity)item.Tag).Id == games[0].Id);
             InvokeButton(FindButton(view, "重新检查存档位置"));
             await WaitIdleAsync(view);
+            var delayed = new TaskCompletionSource<IReadOnlyList<SavePathSuggestion>>();
+            CancellationToken firstScan = default;
+            controller.SuggestionsOverride = (_, token) => { firstScan = token; return delayed.Task; };
+            candidates.IsChecked = true;
+            var count = Field<TextBlock>(view, "_saveGameCount");
+            Check(count.Text.Contains("正在检查候选位置"), "等待后台检查时应显示进度。");
+            candidates.IsChecked = false;
+            Check(firstScan.IsCancellationRequested && saveGames.Items.Count == 66, "取消勾选应中止扫描并还原游戏列表。");
+            int scans = 0;
+            controller.SuggestionsOverride = (game, _) =>
+            {
+                scans++;
+                if (game.Id == added[3].Id) throw new IOException("模拟单个游戏检查失败");
+                return Task.FromResult<IReadOnlyList<SavePathSuggestion>>(game.Id == games[0].Id || game.Id == games[1].Id
+                    ? [new SavePathSuggestion(Path.Combine(games[0].LocalDirectory!, "save"), false, "隔离检查")] : []);
+            };
+            candidates.IsChecked = true;
+            delayed.SetResult([new SavePathSuggestion(Path.Combine(games[0].LocalDirectory!, "stale"), false, "旧结果")]);
+            await WaitForUiAsync(() => saveGames.Items.Count == 2 && count.Text.Contains("1 款检查失败"), "单个检查失败不应中断其余游戏。");
+            Check(scans == games.Count, "应检查整个游戏列表，包括从未点选的游戏。");
+            unconfigured.IsChecked = true;
+            Check(saveGames.Items.Count == 1 && ((GameIdentity)((ListViewItem)saveGames.Items[0]).Tag).Id == games[1].Id,
+                "未配置游戏也可存在候选。");
+            local.IsChecked = true;
+            Check(saveGames.Items.Count == 0, "候选和本机目录筛选应取交集。");
+            configured.IsChecked = true;
+            saveSearch.Text = "星夜旅程";
+            await WaitForUiAsync(() => saveGames.Items.Count == 1 && saveGames.SelectedItem != null,
+                "已配置其他位置的游戏仍可按中文名搜出剩余候选。");
+            Check(scans == games.Count, "组合筛选不应重新扫描游戏库。");
+            controller.SuggestionsOverride = null;
+            InvokeButton(FindButton(view, "刷新游戏列表"));
+            await WaitIdleAsync(view);
+            Check(saveGames.Items.Count == 1 && !count.Text.Contains("检查失败"), "刷新游戏列表应更新候选并清除旧错误。");
+            saveSearch.Text = "";
+            configured.IsChecked = local.IsChecked = candidates.IsChecked = false;
+            await WaitForUiAsync(() => saveGames.Items.Count == 66, "清空候选和搜索条件后应还原游戏列表。");
+            results.Add("PASS candidate-filter: on-demand scan, cancellation, independent failures, aliases, configured and local intersection, refresh");
             ScrollViewer content = Field<ScrollViewer>(view, "_pageScroll");
             foreach (int width in new[] { 1080, 620 })
             {
@@ -212,6 +264,8 @@ public sealed partial class SmokeApp
         finally
         {
             games.RemoveAll(game => added.Any(candidate => candidate.Id == game.Id));
+            controller.SuggestionsOverride = null;
+            candidates.IsChecked = false;
             controller.Settings.SaveConfigs.RemoveAll(config => added.Any(game => game.Id == config.GameId));
             selected.Clear();
             selected.UnionWith(original);

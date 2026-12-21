@@ -18,6 +18,7 @@ public interface IBackupUiController
     bool IsBusy { get; }
     int? BackupProgressPercent => null;
     Task OpenDataFolderAsync() => throw new NotSupportedException("无法打开本机数据目录。");
+    Task OpenFolderAsync(string path);
     string Status { get; }
     event Action? StateChanged;
     void CancelCurrentOperation();

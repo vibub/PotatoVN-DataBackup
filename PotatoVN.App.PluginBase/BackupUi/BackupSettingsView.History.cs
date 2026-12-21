@@ -178,8 +178,8 @@ public sealed partial class BackupSettingsView
         return (_snapshotList.SelectedItem as SnapshotChoice)?.Snapshot ?? throw new InvalidOperationException("请先读取云端备份，再选择一个版本。");
     }
 
-    private Dictionary<Guid, Guid> MappingTargets(SnapshotManifest snapshot) =>
-        PotatoVN.Backup.Core.Engine.RestoreMatchingPreview.Analyze(snapshot.Games, _controller.GetGames(), _controller.Settings.GameMappings)
+    private Dictionary<Guid, Guid> MappingTargets(SnapshotManifest snapshot, IReadOnlyList<GameIdentity> localGames) =>
+        RestoreMatchingPreview.Analyze(snapshot.Games, localGames, _controller.Settings.GameMappings)
             .AutomaticTargets.ToDictionary(pair => pair.Key, pair => pair.Value);
 
     private void RefreshGameMappingChoices()
@@ -187,16 +187,19 @@ public sealed partial class BackupSettingsView
         Guid? previous = _mapBackupGame.SelectedId;
         SnapshotManifest? snapshot = (_snapshotList.SelectedItem as SnapshotChoice)?.Snapshot;
         var cloud = snapshot?.Games ?? new List<GameIdentity>();
-        Dictionary<Guid, Guid> targets = _historyTargets = snapshot == null ? new() : MappingTargets(snapshot);
+        var localGames = _controller.GetGames();
+        var localById = localGames.ToDictionary(game => game.Id);
+        Dictionary<Guid, Guid> targets = _historyTargets = snapshot == null ? new() : MappingTargets(snapshot, localGames);
         _mapBackupGame.SetItems(cloud.OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).Select(game =>
         {
             bool saved = snapshot!.SaveGames.TryGetValue(game.Id, out DateTimeOffset captured);
             string status = !snapshot.Content.HasFlag(BackupContent.Saves) ? "未包含存档" : saved ? "含存档" : "无存档";
             string detail = saved ? $"存档时间：{captured.ToLocalTime():yyyy-MM-dd HH:mm}" : status;
-            return GameSearchItem.FromCloudGame(game) with { Badge = status, MatchBadge = targets.ContainsKey(game.Id) ? "已匹配" : "未匹配",
+            GameIdentity? linked = targets.TryGetValue(game.Id, out var id) ? localById.GetValueOrDefault(id) : null;
+            return GameSearchItem.FromCloudGame(game, linked) with { Badge = status, MatchBadge = linked != null ? "已匹配" : "未匹配",
                 Tone = saved ? StatusTone.Success : StatusTone.Neutral, Detail = detail };
         }), cloud.Any(game => game.Id == previous) ? previous : cloud.FirstOrDefault()?.Id);
-        _mapLocalGame.SetItems(_controller.GetGames().OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).Select(game =>
+        _mapLocalGame.SetItems(localGames.OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).Select(game =>
         {
             var item = GameSearchItem.FromGame(game);
             GameIdentity? owner = cloud.FirstOrDefault(candidate => targets.GetValueOrDefault(candidate.Id) == game.Id);
@@ -208,7 +211,7 @@ public sealed partial class BackupSettingsView
     private void SelectSavedGameMapping()
     {
         if (_mapBackupGame.SelectedId is not Guid backupId || _snapshotList.SelectedItem is not SnapshotChoice row) return;
-        Dictionary<Guid, Guid> targets = MappingTargets(row.Snapshot);
+        Dictionary<Guid, Guid> targets = MappingTargets(row.Snapshot, _controller.GetGames());
         _mapLocalGame.SelectedId = targets.TryGetValue(backupId, out Guid local) ? local : null;
         UpdateMappingPreview();
     }

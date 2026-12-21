@@ -31,6 +31,7 @@ public sealed class BackupController : IBackupUiController, IDisposable
     public bool IsBusy { get; private set; }
     public int? BackupProgressPercent { get; private set; }
     public Task OpenDataFolderAsync() => _host.OpenDataFolderAsync();
+    public Task OpenFolderAsync(string path) => _host.OpenFolderAsync(path);
     public string Status { get; private set; } = "尚未开始备份。";
     public event Action? StateChanged;
     private PendingRestore[] _pendingView = Array.Empty<PendingRestore>();

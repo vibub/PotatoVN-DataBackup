@@ -25,7 +25,7 @@ public sealed partial class BackupSettingsView
     private readonly CheckBox _specificGames = new() { Content = "仅备份指定游戏" };
     private readonly ListView _gameSelection = new() { SelectionMode = ListViewSelectionMode.Multiple, IsMultiSelectCheckBoxEnabled = true, MaxHeight = 260 };
     private readonly HashSet<Guid> _selectedGameIds = new();
-    private readonly TextBox _gameSearch = TextInput("搜索备份游戏", "游戏名、目录或来源 ID");
+    private readonly TextBox _gameSearch = TextInput("搜索备份游戏", GameSearch.Placeholder);
     private readonly CheckBox _onlySelectedGames = new() { Content = "只看已选", MinWidth = 0 };
     private readonly CheckBox _scopeConfigured = new() { Content = "已配置存档", MinWidth = 0 };
     private readonly CheckBox _scopeUnconfigured = new() { Content = "未配置存档", MinWidth = 0 };

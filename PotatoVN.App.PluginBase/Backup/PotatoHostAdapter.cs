@@ -67,11 +67,13 @@ public sealed partial class PotatoHostAdapter : IBackupHost
         }
     }
 
-    public async Task OpenDataFolderAsync()
+    public Task OpenDataFolderAsync() => OpenFolderAsync(StateRoot);
+
+    public async Task OpenFolderAsync(string path)
     {
-        Windows.Storage.StorageFolder folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(StateRoot);
+        Windows.Storage.StorageFolder folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
         if (!await Windows.System.Launcher.LaunchFolderAsync(folder))
-            throw new IOException("无法打开本机数据目录。");
+            throw new IOException("系统未能打开文件夹。");
     }
 
     private object Service(string typeName)

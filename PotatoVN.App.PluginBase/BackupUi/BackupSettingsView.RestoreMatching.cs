@@ -26,10 +26,11 @@ public sealed partial class BackupSettingsView
         var options = new List<GameSearchItem> { new(null, "不关联云端", "保留本地条目") };
         foreach (GameIdentity cloud in analysis.CloudGames.OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
         {
-            string label = GameSearchItem.FromCloudGame(cloud).Detail;
-            if (analysis.AutomaticTargets.TryGetValue(cloud.Id, out Guid occupied))
-                label += " · 已对应本地：" + analysis.LocalGames.Single(g => g.Id == occupied).Name;
-            options.Add(GameSearchItem.FromCloudGame(cloud) with { Detail = label,
+            var linked = analysis.AutomaticTargets.TryGetValue(cloud.Id, out Guid occupied)
+                ? analysis.LocalGames.Single(g => g.Id == occupied) : null;
+            var item = GameSearchItem.FromCloudGame(cloud, linked);
+            string label = linked == null ? item.Detail : item.Detail + " · 已对应本地：" + linked.Name;
+            options.Add(item with { Detail = label,
                 Badge = analysis.AutomaticTargets.ContainsKey(cloud.Id) ? "已匹配" : "未匹配",
                 Tone = analysis.AutomaticTargets.ContainsKey(cloud.Id) ? StatusTone.Info : StatusTone.Warning });
         }

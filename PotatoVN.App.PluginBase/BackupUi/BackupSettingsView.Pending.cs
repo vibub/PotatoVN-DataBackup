@@ -177,12 +177,13 @@ public sealed partial class BackupSettingsView
         _pendingVersionFilterButton.Visibility = versionGroups.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         HashSet<string> statuses = CheckedPendingFilters(_pendingStatusFilters.Values);
         string search = _pendingSearch.Text.Trim();
+        var localById = search.Length == 0 ? null : _saveGames.ToDictionary(game => game.Id);
         HashSet<Guid> selected = SelectedPendingIds().ToHashSet();
         _pendingList.Items.Clear();
         foreach (var game in references.Where(row =>
                      (statuses.Count == 0 || statuses.Contains(row.Entry.Status.ToString())) &&
                      (versions.Count == 0 || versions.Contains(VersionKey(row.Entry.ProfileId, row.Version))) &&
-                     PendingSearchMatches(row.Entry, row.Version, search))
+                     PendingSearchMatches(row.Entry, row.Version, search, localById))
                  .GroupBy(row => row.Entry.Manifest.Game.Id)
                  .OrderBy(group => group.First().Entry.Manifest.Game.Name, StringComparer.CurrentCultureIgnoreCase))
         {
@@ -208,12 +209,14 @@ public sealed partial class BackupSettingsView
         UpdatePendingSelection();
     }
 
-    private static bool PendingSearchMatches(PendingRestore entry, PendingBackupVersion? version, string search)
+    private static bool PendingSearchMatches(PendingRestore entry, PendingBackupVersion? version, string search,
+        IReadOnlyDictionary<Guid, GameIdentity>? localById)
     {
         if (search.Length == 0) return true;
-        string text = $"{entry.Manifest.Game.Name} {entry.ProfileName} {BackupTime(entry.Manifest.CapturedUtc)} {entry.TargetPath}";
+        GameIdentity? linked = entry.LocalGameId is Guid id ? localById?.GetValueOrDefault(id) : null;
+        string text = $"{GameSearch.Text(entry.Manifest.Game, linked)} {entry.ProfileName} {BackupTime(entry.Manifest.CapturedUtc)} {entry.TargetPath}";
         if (version != null) text += $" {BackupTime(version.CreatedUtc)} {version.DeviceName}";
-        return text.Contains(search, StringComparison.CurrentCultureIgnoreCase);
+        return GameSearch.Matches(search, text);
     }
 
     private ListViewItem BuildPendingGameRow(GameIdentity game, PendingVersionChoice[] choices, HashSet<Guid> selected)

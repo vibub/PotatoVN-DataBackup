@@ -63,7 +63,11 @@ public sealed partial class SmokeApp
         {
             var preview = Preview(view, occupied, BackupContent.GameInfo, cancellation.Token);
             ContentDialog dialog = await WaitDialogAsync(view, "确认未匹配的本地游戏");
-            FindAll<GameSearchPicker>(dialog).Single().SelectedId = occupied.Games[0].Id;
+            var picker = FindAll<GameSearchPicker>(dialog).Single();
+            await EnterGameQueryAsync(picker, "夜の図書館");
+            Check(picker.HasPendingQuery && picker.SelectedId == null && picker.Results.Items.OfType<ListViewItem>()
+                .Any(row => ((GameSearchItem)row.Tag).Id == occupied.Games[0].Id), "恢复前确认应能按已对应本机原名筛选且不自动改选。");
+            picker.SelectedId = occupied.Games[0].Id;
             InvokePrimary(dialog);
             ContentDialog merge = await WaitDialogAsync(view, "确认调整已有对应关系");
             await CaptureAsync(merge, "matching-merge-confirmation.png");

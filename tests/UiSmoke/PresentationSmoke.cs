@@ -66,14 +66,50 @@ public sealed partial class SmokeApp
         await WaitIdleAsync(view);
         Check(controller.SaveCalls == saves && !Field<InfoBar>(view, "_feedback").IsOpen, "取消添加时不应保存或报告成功。");
         ContentDialog manual = await OpenManualAsync();
-        FindAll<TextBox>(manual).Single(box => Equals(box.Header, "存档路径")).Text = Path.Combine(game.LocalDirectory!, "save", "slot001.sav");
-        FindAll<CheckBox>(manual).Single(check => Equals(check.Content, "备份单个文件")).IsChecked = true;
+        string saveFolder = Path.Combine(game.LocalDirectory!, "save");
+        string singleFile = Path.Combine(saveFolder, "slot001.sav");
+        FindAll<TextBox>(manual).Single(box => Equals(box.Header, "存档路径")).Text = singleFile;
         InvokePrimary(manual);
         await WaitIdleAsync(view);
-        Check(controller.SaveCalls == saves + 1 && locations.Items.Count == originalCount + 1, "确认添加应保存并刷新存档位置。");
+        SaveLocation added = controller.Settings.SaveConfigs.Single(c => c.GameId == game.Id).Locations.Last();
+        Check(controller.SaveCalls == saves + 1 && locations.Items.Count == originalCount + 1 && added.IsFile,
+            "手动粘贴文件路径后立即保存也应识别单个文件。");
         locations.SelectedIndex = originalCount;
         Check(edit.IsEnabled && remove.IsEnabled, "选中存档位置后应启用编辑和移除。");
 
+        InvokeButton(edit);
+        var editor = await WaitDialogAsync(view, "编辑存档位置");
+        var input = FindAll<TextBox>(editor).Single(box => Equals(box.Header, "存档路径"));
+        var open = FindButton(editor, "打开文件夹");
+        var missingType = FindAll<ComboBox>(editor).Single(box => Equals(box.Header, "路径类型"));
+        Check(input.Text == singleFile && open.IsEnabled && missingType.Visibility == Visibility.Collapsed,
+            "编辑现有文件应隐藏手动类型选择。");
+        await CaptureAsync(editor, "save-file-editor.png");
+        controller.FailOpenFolder = true;
+        InvokeButton(open);
+        await WaitForUiAsync(() => FindAll<InfoBar>(editor).Any(bar => bar.IsOpen && bar.Message.Contains("模拟目录打开失败")),
+            "打开目录失败应在编辑框内提示。");
+        controller.FailOpenFolder = false;
+        int opened = controller.OpenedFolders.Count;
+        InvokeButton(open);
+        await WaitForUiAsync(() => controller.OpenedFolders.Count == opened + 1, "编辑单文件时应能打开所在目录。");
+        Check(controller.OpenedFolders.Last() == saveFolder && input.Text == singleFile && controller.SaveCalls == saves + 1,
+            "打开文件位置不得启动文件、更改路径或保存。");
+        input.Text = Path.Combine(saveFolder, "not-yet-created");
+        await WaitForUiAsync(() => !open.IsEnabled && missingType.Visibility == Visibility.Visible,
+            "不存在的路径应允许指定类型，不能启动资源管理器。");
+        Check(missingType.SelectedIndex == 1, "编辑尚未生成的文件时应保留文件类型。");
+        string dottedFolder = Directory.CreateDirectory(Path.Combine(game.LocalDirectory!, "folder.sav")).FullName;
+        input.Text = dottedFolder;
+        await WaitForUiAsync(() => open.IsEnabled && missingType.Visibility == Visibility.Collapsed &&
+            FindAll<TextBlock>(editor).Any(text => text.Text.StartsWith("已识别为文件夹")), "带扩展名的目录也应按文件夹处理。");
+        InvokeButton(open);
+        await WaitForUiAsync(() => controller.OpenedFolders.Last() == dottedFolder, "改动输入后应打开新目录。");
+        InvokePrimary(editor);
+        await WaitIdleAsync(view);
+        Check(!added.IsFile && added.RelativePath == "folder.sav", "从文件改到目录后应保存新类型。");
+        results.Add("PASS save-editor: open folder or file parent, retry after failure, type detection and missing path fallback");
+        locations.SelectedIndex = originalCount;
         InvokeButton(remove);
         InvokePrimary(await WaitDialogAsync(view, "移除存档位置"));
         await WaitIdleAsync(view);
@@ -149,6 +185,14 @@ public sealed partial class SmokeApp
         string[] names = ["portable-data", "auto.sav", "manual.sav"];
         ListViewItem Choice(ListView list, string name) => list.Items.OfType<ListViewItem>().Single(row =>
             FindAll<TextBlock>((DependencyObject)row.Content).Any(text => text.Text == name));
+        Border BadgeFor(string name) => ((Panel)Choice(options, name).Content).Children.OfType<Border>().Single();
+        Border folderBadge = BadgeFor("portable-data"), fileBadge = BadgeFor("auto.sav");
+        Check(folderBadge.Child is TextBlock { Text: "文件夹" } && fileBadge.Child is TextBlock { Text: "文件" } &&
+            (folderBadge.BorderThickness.Left > 0 ||
+             !((SolidColorBrush)folderBadge.Background).Color.Equals(((SolidColorBrush)fileBadge.Background).Color)),
+            "文件夹和文件标签应使用不同的背景，高对比度模式保留文字区分。");
+        await CaptureAsync(picker, "save-picker-badges.png");
+        results.Add("PASS picker-badges: folder and file labels are distinct");
         foreach (string name in names) options.SelectedItems.Add(Choice(options, name));
         options.SelectedItems.Add(Choice(options, "save"));
         options.SelectedItems.Add(Choice(options, "size-check"));

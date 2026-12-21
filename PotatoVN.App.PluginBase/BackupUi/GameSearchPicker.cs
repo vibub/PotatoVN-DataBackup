@@ -13,7 +13,7 @@ namespace PotatoVN.App.PluginBase.BackupUi;
 // 搜索只筛选可见列表；点击条目或键盘选择后才确认游戏 ID。
 public sealed class GameSearchPicker : StackPanel
 {
-    public TextBox SearchBox { get; } = new() { PlaceholderText = "游戏名、目录或来源 ID", HorizontalAlignment = HorizontalAlignment.Stretch };
+    public TextBox SearchBox { get; } = new() { PlaceholderText = GameSearch.Placeholder, HorizontalAlignment = HorizontalAlignment.Stretch };
     public ListView Results { get; } = new() { SelectionMode = ListViewSelectionMode.Single,
         HorizontalContentAlignment = HorizontalAlignment.Stretch, MaxHeight = 220 };
     public StackPanel Filters { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -90,7 +90,7 @@ public sealed class GameSearchPicker : StackPanel
     {
         var matches = _items.Where(item =>
             (Filter == null || Filter(item)) && (OnlyLocal.IsChecked != true || item.Id == null || item.IsLocal) &&
-            (item.Id == null || GameSearch.Matches(SearchBox.Text, item + " " + item.SearchTerms))).ToArray();
+            (item.Id == null || GameSearch.Matches(SearchBox.Text, item.SearchTerms + " " + item.Detail))).ToArray();
         _rendering = true;
         Results.Items.Clear();
         foreach (GameSearchItem item in matches)
@@ -126,28 +126,40 @@ public sealed record GameSearchItem(Guid? Id, string Name, string Detail)
     public string Badge { get; init; } = "";
     public string MatchBadge { get; init; } = "";
     public bool IsLocal { get; init; }
-    internal string SearchTerms { get; init; } = "";
+    internal string SearchTerms { get; init; } = Name;
     internal BackupSettingsView.StatusTone Tone { get; init; } = BackupSettingsView.StatusTone.Neutral;
     public static GameSearchItem FromGame(GameIdentity game) =>
-        new(game.Id, game.Name, GameSearch.Describe(game)) { IsLocal = Directory.Exists(game.LocalDirectory), SearchTerms = SearchText(game),
+        new(game.Id, game.Name, GameSearch.Describe(game)) { IsLocal = Directory.Exists(game.LocalDirectory), SearchTerms = GameSearch.Text(game),
             Badge = Directory.Exists(game.LocalDirectory) ? "已关联" : "未关联",
             Tone = Directory.Exists(game.LocalDirectory) ? BackupSettingsView.StatusTone.Info : BackupSettingsView.StatusTone.Warning };
-    public static GameSearchItem FromCloudGame(GameIdentity game) =>
+    public static GameSearchItem FromCloudGame(GameIdentity game, GameIdentity? linkedGame = null) =>
         new(game.Id, game.Name, game.SourceIds.Count == 0 ? "云端游戏资料" :
-            string.Join(" / ", game.SourceIds.Select(pair => pair.Key + ": " + pair.Value))) { Badge = "云端资料", Tone = BackupSettingsView.StatusTone.Info, SearchTerms = SearchText(game) };
-    private static string SearchText(GameIdentity game) => game.LocalDirectory + " " + string.Join(" ", game.SourceIds.Select(pair => pair.Key + ":" + pair.Value));
+            string.Join(" / ", game.SourceIds.Select(pair => pair.Key + ": " + pair.Value))) { Badge = "云端资料", Tone = BackupSettingsView.StatusTone.Info, SearchTerms = GameSearch.Text(game, linkedGame) };
     public override string ToString() => string.IsNullOrWhiteSpace(Detail) ? Name : $"{Name} · {Detail}";
 }
 
 internal static class GameSearch
 {
+    public const string Placeholder = "游戏名、原名、中文名、目录、EXE 或来源 ID";
+
+    // 只读取游戏库已有字段。别名只用于筛选，云端条目只借用已明确对应的本机游戏名称和路径。
+    private static string Names(GameIdentity game) =>
+        $"{game.Name} {string.Join(" ", game.LocalSaveNames)} {game.LocalDirectory} {Path.GetFileName(game.LocalExecutablePath)}";
+
+    public static string Text(GameIdentity game, GameIdentity? linkedGame = null)
+    {
+        string sources = string.Join(" ", game.SourceIds.Select(pair => pair.Key + ":" + pair.Value));
+        string text = $"{Names(game)} {sources}";
+        return linkedGame == null ? text : $"{text} {Names(linkedGame)}";
+    }
+
     public static bool Matches(string search, string text) =>
         search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(term =>
             CultureInfo.CurrentCulture.CompareInfo.IndexOf(text, term,
                 CompareOptions.IgnoreCase | CompareOptions.IgnoreWidth | CompareOptions.IgnoreKanaType) >= 0);
 
     public static bool Matches(string search, GameIdentity game) =>
-        Matches(search, $"{game.Name} {game.LocalDirectory} {string.Join(" ", game.SourceIds.Select(pair => pair.Key + ":" + pair.Value))}");
+        string.IsNullOrWhiteSpace(search) || Matches(search, Text(game));
 
     public static string Describe(GameIdentity game)
     {

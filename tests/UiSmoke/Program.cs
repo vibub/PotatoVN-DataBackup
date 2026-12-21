@@ -145,6 +145,8 @@ public sealed partial class SmokeApp : Application
                 await CheckFeedbackExpiryAsync(view, results);
                 await CheckProviderGuideLinksAsync(view, controller, results);
                 await CheckBackupTaskAsync(view, controller, results);
+                // 上一项在连接页底部操作。先离开该页，保证第一轮也实际触发切页。
+                navigation.SelectedIndex = 1;
                 foreach (var size in new[] { (Width: 1440, Height: 900), (Width: 1080, Height: 760), (Width: 760, Height: 620), (Width: 620, Height: 540) })
                 {
                     // AppWindow 使用物理像素；按当前缩放换算后验证同等逻辑尺寸。
@@ -183,7 +185,7 @@ public sealed partial class SmokeApp : Application
                         Check(hostScroll.ScrollableHeight < 2, "设置控件撑高了宿主滚动区域，反馈和操作会被卷走。");
                         AssertPageAlignment(contentScroll, save, index);
                         Check(contentScroll.VerticalOffset <= 1 && contentScroll.ViewportHeight > 0,
-                            "切换页签后正文应从顶部开始，并保有可用高度。");
+                            $"切换页签后正文应从顶部开始，并保有可用高度。窗口 {size}，页签 {index}，偏移 {contentScroll.VerticalOffset}，高度 {contentScroll.ViewportHeight}。");
                         if (index == 1)
                         {
                             TextBlock heading = FindAll<TextBlock>(contentScroll).Single(text => text.Text == "手动备份内容");
@@ -195,8 +197,9 @@ public sealed partial class SmokeApp : Application
                             double filterY = PositionY(configured, contentScroll);
                             Check(configured.ActualHeight > 0 &&
                                 Math.Abs(PositionY(Field<CheckBox>(view, "_saveGameUnconfigured"), contentScroll) - filterY) < 1 &&
-                                Math.Abs(PositionY(Field<CheckBox>(view, "_saveGameLocal"), contentScroll) - filterY) < 1,
-                                "三个存档筛选条件应排在同一行。");
+                                Math.Abs(PositionY(Field<CheckBox>(view, "_saveGameLocal"), contentScroll) - filterY) < 1 &&
+                                Math.Abs(PositionY(Field<CheckBox>(view, "_saveGameCandidates"), contentScroll) - filterY) < 1,
+                                "四个存档筛选条件应排在同一行。");
                         }
                         if (index == 4)
                         {
@@ -649,21 +652,47 @@ public sealed partial class SmokeApp : Application
         await Task.Delay(120);
         Check(Field<TextBlock>(view, "_saveGameTitle").Text == game.Name, "存档游戏选择器应显示游戏名，安装目录应单独标注。");
         Check(!controller.Settings.SaveConfigs.Any(config => config.GameId == game.Id), "候选位置显示时不应自动添加为备份位置。");
+        var suggestions = Field<StackPanel>(view, "_saveSuggestions");
+        var heading = suggestions.Children.OfType<TextBlock>().Single(t => t.Text == "候选位置");
+        var candidateRow = suggestions.Children.OfType<StackPanel>().Single();
+        var badge = candidateRow.Children.OfType<Border>().Single();
+        var badgeText = (TextBlock)badge.Child;
+        var hint = Field<TextBlock>(view, "_saveLocationHint");
+        double Left(FrameworkElement element) => element.TransformToVisual(hint).TransformPoint(new Windows.Foundation.Point()).X;
+        Check(badgeText.ActualWidth > 0 && Math.Abs(Left(badgeText)) < 1 && Math.Abs(Left(heading)) < 1 &&
+            candidateRow.Children.OfType<TextBlock>().All(text => Math.Abs(Left(text)) < 1),
+            $"候选标签文字应与提示、标题、来源和路径左对齐。偏移 {Left(badgeText)}。");
+        await CaptureAsync(Field<StackPanel>(view, "_saveGameDetails"), "save-candidate-alignment.png");
+        results.Add("PASS candidate-alignment: candidate label, heading, source, path and count share the same left edge");
         InvokeButton(FindButton(view, "检查并添加…"));
         ContentDialog cancelled = await WaitDialogAsync(view, "添加存档位置");
         TextBox candidate = FindAll<TextBox>(cancelled).Single(input => input.Header as string == "存档路径");
         Check(candidate.Text == expected, "候选确认应包含完整save路径，不能退回游戏根目录。");
         Check(FindAll<TextBlock>(cancelled).Any(text => text.Text.Contains("save")), "候选预览应显示save相对规则。");
+        Check(FindAll<TextBlock>(cancelled).Any(text => text.Text.StartsWith("已识别为文件夹")) &&
+            !FindAll<CheckBox>(cancelled).Any(check => Equals(check.Content, "备份单个文件")), "现有文件夹应自动识别，无需勾选类型。");
+        int opened = controller.OpenedFolders.Count;
+        InvokeButton(FindButton(cancelled, "打开文件夹"));
+        await WaitForUiAsync(() => controller.OpenedFolders.Count == opened + 1, "检查候选时应能打开文件夹。");
+        Check(controller.OpenedFolders.Last() == expected && candidate.Text == expected, "打开文件夹必须使用当前候选目录并保留输入。");
         cancelled.Hide();
         await WaitIdleAsync(view);
         Check(!controller.Settings.SaveConfigs.Any(config => config.GameId == game.Id), "取消候选确认不应写入备份位置。");
         Check(!Field<InfoBar>(view, "_feedback").IsOpen, "取消候选确认不应弹出未修改或成功提示。");
+        var candidates = Field<CheckBox>(view, "_saveGameCandidates");
+        candidates.IsChecked = true;
+        await WaitForUiAsync(() => games.Items.Count == 1 && games.SelectedItem != null, "候选筛选应仅显示有未确认位置的游戏。");
         InvokeButton(FindButton(view, "检查并添加…"));
         ContentDialog confirmed = await WaitDialogAsync(view, "添加存档位置");
         await CaptureAsync(confirmed, "save-candidate-confirmation.png");
         InvokePrimary(confirmed);
         await WaitIdleAsync(view);
         SaveLocation location = controller.Settings.SaveConfigs.Single(config => config.GameId == game.Id).Locations.Single();
+        await WaitForUiAsync(() => games.Items.Count == 0, "确认最后一个位置后，应从候选筛选中移除游戏及尾分隔符变体。");
+        Check(Field<TextBlock>(view, "_saveGameTitle").Text == game.Name, "候选全部确认后应保留详情页。");
+        candidates.IsChecked = false;
+        await WaitForUiAsync(() => games.SelectedItem != null, "取消候选筛选后应恢复当前游戏。");
+        results.Add("PASS candidate-filter-save: confirmed and duplicate paths leave the results without changing the active game");
         Check(location.BaseKind == SaveBaseKind.GameRoot && location.RelativePath.Replace('\\', '/') == "save",
             "确认候选后应保存为游戏目录下的save相对规则。");
         ListView roots = Field<ListView>(view, "_saveRoots");
@@ -722,6 +751,9 @@ public sealed partial class SmokeApp : Application
             Check(list.SelectedItems.Count == names.Length && list.SelectedItems.OfType<ListViewItem>().All(row =>
                 FindAll<TextBlock>((DependencyObject)row.Content).Any(text => names.Contains(text.Text))),
                 "必须只预选根目录内的三个存档文件。");
+            InvokeButton(FindButton(picker, "打开文件夹"));
+            await WaitForUiAsync(() => controller.OpenedFolders.LastOrDefault() == root, "批量检查应打开当前浏览的目录。");
+            Check(list.SelectedItems.Count == names.Length, "打开目录不应影响存档预选。");
             picker.Hide();
             await WaitIdleAsync(view);
             Check(before == controller.SaveCalls, "取消散存档候选不应保存。");
@@ -794,6 +826,10 @@ public sealed partial class SmokeApp : Application
         GameSearchPicker game = FindAll<GameSearchPicker>(dialog).Single();
         TextBox target = FindAll<TextBox>(dialog).Single(input => input.Header as string == "本机目标路径");
         Check(target.Text == entry.TargetOverride, "恢复位置对话框应显示已有自定义目标。");
+        await EnterGameQueryAsync(game, "星夜旅程 starlightrunner");
+        Check(game.HasPendingQuery && game.SelectedId == entry.LocalGameId && target.Text == entry.TargetOverride &&
+            game.Results.Items.OfType<ListViewItem>().Count(row => ((GameSearchItem)row.Tag).Id != null) == 1,
+            "按中文名和 EXE 筛选待恢复目标不应自动改选或清空原目标。");
         Guid anotherGame = controller.GetGames().First(candidate => candidate.Id != entry.LocalGameId).Id;
         game.SelectedId = anotherGame;
         Check(target.Text.Length == 0, "更换恢复对应游戏时必须清除旧游戏的自定义路径。");
@@ -907,8 +943,12 @@ public sealed partial class SmokeApp : Application
             "旧暂存筛选应显示版本未记录的任务。");
         versions[2].IsChecked = false;
         var search = Field<TextBox>(view, "_pendingSearch");
+        search.Text = "星空の旅 StarlightRunner.exe 演示设备";
+        await WaitForUiAsync(() => pending.Items.Count == 1 && PendingChecks(pending).Any(check =>
+            ((PendingRestore)check.Tag).LocalGameId == controller.GetGames()[0].Id), "待恢复区应按关联游戏原名、EXE 与设备组合筛选。");
         search.Text = "仅保留游戏信息";
-        await WaitForUiAsync(() => pending.Items.Count == 1, "输入游戏名应直接定位待恢复条目。");
+        await WaitForUiAsync(() => pending.Items.Count == 1 && PendingChecks(pending).Any(check => check.Tag is PendingRestore { Status: RestoreStatus.PendingLink }),
+            "输入游戏名应直接定位待恢复条目。");
         PendingChecks(pending).Single().IsChecked = true;
         Check(configure.IsEnabled && !restore.IsEnabled && hint.Text.Contains("设置所选目标"),
             "缺少目标时应保留设置入口，并在恢复按钮旁说明操作。");
@@ -967,8 +1007,10 @@ internal sealed class DemoController : IBackupUiController
         string save = Path.Combine(local, "save");
         Directory.CreateDirectory(save);
         File.WriteAllText(Path.Combine(save, "slot001.sav"), "Synthetic save content for isolated UI checks.");
-        _games = [new GameIdentity { Id = Guid.NewGuid(), Name = "本地游戏（演示）", LocalDirectory = local },
-            new GameIdentity { Id = Guid.NewGuid(), Name = "仅保留游戏信息的长名称游戏，用于验证窗口缩小时两行换行和状态标签仍然可读（演示）" }];
+        _games = [new GameIdentity { Id = Guid.NewGuid(), Name = "本地游戏（演示）", LocalDirectory = local,
+                LocalExecutablePath = Path.Combine(local, "StarlightRunner.exe"), LocalSaveNames = ["星空の旅", "星夜旅程", "繁星之旅"] },
+            new GameIdentity { Id = Guid.NewGuid(), Name = "仅保留游戏信息的长名称游戏，用于验证窗口缩小时两行换行和状态标签仍然可读（演示）",
+                LocalSaveNames = ["夜の図書館", null, ""] }];
         ProviderProfile profile = new() { Name = "演示 WebDAV", Endpoint = "https://example.invalid/dav/", Kind = ProviderKind.WebDav };
         Settings.Profiles.Add(profile); Settings.ActiveProfileId = profile.Id;
         Settings.Profiles.Add(new ProviderProfile { Name = "第二云盘（演示）", Endpoint = "https://second.invalid/dav/", Kind = ProviderKind.WebDav });
@@ -977,6 +1019,8 @@ internal sealed class DemoController : IBackupUiController
         var now = DateTimeOffset.UtcNow;
         var current = new PendingBackupVersion("snapshots/current", now, "演示设备");
         var older = new PendingBackupVersion("snapshots/older", now.AddHours(-1), "演示设备");
+        // 云端记录没有本机原名、中文名、目录和 EXE，必须按已关联的本机 ID 补充搜索词。
+        var cloudGame = new GameIdentity { Id = Guid.NewGuid(), Name = _games[0].Name };
         _pending = Enum.GetValues<RestoreStatus>().Select(status => new PendingRestore
         {
             ProfileId = profile.Id, ProfileName = profile.Name, Status = status, LocationId = "demo-root",
@@ -989,7 +1033,7 @@ internal sealed class DemoController : IBackupUiController
                 RestoreStatus.PendingPath => [older],
                 _ => []
             },
-            Manifest = new SaveManifest { Game = status == RestoreStatus.PendingLink ? _games[1] : _games[0], Id = status.ToString(), CapturedUtc = now,
+            Manifest = new SaveManifest { Game = status == RestoreStatus.PendingLink ? _games[1] : cloudGame, Id = status.ToString(), CapturedUtc = now,
                 ManifestPath = "v1/saves/demo/" + status + "/manifest.json", Locations = [new SaveLocation { Id = "demo-root", BaseKind = SaveBaseKind.GameRoot, RelativePath = "savedata" }] }
         }).ToList();
         Settings.LibraryMappings.Add(new PendingLibraryMapping
@@ -1018,6 +1062,14 @@ internal sealed class DemoController : IBackupUiController
     public int? BackupProgressPercent { get; private set; }
     public int OpenDataFolderCalls { get; private set; }
     public Task OpenDataFolderAsync() { OpenDataFolderCalls++; return Task.CompletedTask; }
+    public List<string> OpenedFolders { get; } = [];
+    public bool FailOpenFolder { get; set; }
+    public Task OpenFolderAsync(string path)
+    {
+        if (FailOpenFolder) throw new IOException("模拟目录打开失败");
+        OpenedFolders.Add(path);
+        return Task.CompletedTask;
+    }
     public void SetBackupProgress(int? percent) { IsBusy = percent != null; BackupProgressPercent = percent; StateChanged?.Invoke(); }
     public bool IsBusy { get; private set; }
     public string Status { get; private set; } = "隔离界面检查：使用合成资料，不连接云端或真实游戏库。";

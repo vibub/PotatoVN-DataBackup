@@ -19,10 +19,11 @@ public sealed partial class BackupSettingsView
     private const long SaveSizeWarningBytes = 10L * 1024 * 1024;
 
     private readonly ListView _saveGame = new() { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 360, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox _saveGameSearch = TextInput("搜索存档游戏", "游戏名、目录或来源 ID");
+    private readonly TextBox _saveGameSearch = TextInput("搜索存档游戏", GameSearch.Placeholder);
     private readonly CheckBox _saveGameConfigured = new() { Content = "已配置存档", MinWidth = 0 };
     private readonly CheckBox _saveGameUnconfigured = new() { Content = "未配置存档", MinWidth = 0 };
     private readonly CheckBox _saveGameLocal = new() { Content = "本机目录有效", MinWidth = 0 };
+    private readonly CheckBox _saveGameCandidates = new() { Content = "存在候选位置", MinWidth = 0 };
     private readonly TextBlock _saveLocationHeading = SectionHeading("各游戏存档位置");
     private readonly TextBlock _saveGameCount = SecondaryText("");
     private readonly TextBlock _saveGameHidden = SecondaryText("当前配置的游戏不在筛选结果中。");
@@ -48,6 +49,9 @@ public sealed partial class BackupSettingsView
     private Guid? _coverGameId;
     private readonly StackPanel _saveSuggestions = Stack(8);
     private CancellationTokenSource? _saveScan;
+    private CancellationTokenSource? _candidateScan;
+    // 仅在勾选期间保留结果。缺少条目表示尚未检查，null 表示检查失败。
+    private readonly Dictionary<Guid, bool?> _candidateResults = new();
 
     private void BuildSaveLocationControls(StackPanel panel)
     {
@@ -56,6 +60,7 @@ public sealed partial class BackupSettingsView
         filters.Children.Add(_saveGameConfigured);
         filters.Children.Add(_saveGameUnconfigured);
         filters.Children.Add(_saveGameLocal);
+        filters.Children.Add(_saveGameCandidates);
         toolbar.Children.Add(filters);
         toolbar.Children.Add(_saveGameCount);
         _saveGameBrowser.Children.Add(_saveGame);
@@ -161,6 +166,8 @@ public sealed partial class BackupSettingsView
         BindSaveStatusFilters(_saveGameConfigured, _saveGameUnconfigured, RenderSaveGameChoices);
         _saveGameLocal.Checked += (_, _) => RenderSaveGameChoices();
         _saveGameLocal.Unchecked += (_, _) => RenderSaveGameChoices();
+        _saveGameCandidates.Checked += (_, _) => RefreshCandidateFilter();
+        _saveGameCandidates.Unchecked += (_, _) => RefreshCandidateFilter();
         RefreshSaveGameChoices();
     }
 
@@ -230,13 +237,59 @@ public sealed partial class BackupSettingsView
         Guid? previous = _saveGameId ?? _lastSaveGameId;
         _saveGameId = _saveGames.FirstOrDefault(game => game.Id == previous)?.Id ?? _saveGames.FirstOrDefault()?.Id;
         _lastSaveGameId = _saveGameId;
+        if (_saveGameCandidates.IsChecked == true) RefreshCandidateFilter();
         RefreshSaveLocations();
+    }
+
+    private void RefreshCandidateFilter()
+    {
+        _candidateScan?.Cancel();
+        _candidateScan = null;
+        _candidateResults.Clear();
+        if (_saveGameCandidates.IsChecked == true) _ = ScanSaveCandidatesAsync();
+        else RenderSaveGameChoices();
+    }
+
+    private async Task ScanSaveCandidatesAsync()
+    {
+        using var scan = new CancellationTokenSource();
+        _candidateScan = scan;
+        RenderSaveGameChoices();
+        long nextUpdate = 0;
+        try
+        {
+            // 逐款检查，避免同时为整个游戏库启动磁盘扫描。修改搜索或其他勾选只过滤现有结果。
+            foreach (GameIdentity game in _saveGames)
+            {
+                if (_candidateResults.ContainsKey(game.Id)) continue;
+                bool? available;
+                try { available = (await AvailableSaveSuggestionsAsync(game, scan.Token)).Length > 0; }
+                catch (OperationCanceledException) when (scan.IsCancellationRequested) { return; }
+                catch (Exception) { available = null; }
+                if (scan.IsCancellationRequested) return;
+                // 右侧单独检查的结果优先，避免覆盖用户刚确认的位置。
+                _candidateResults.TryAdd(game.Id, available);
+                if (Environment.TickCount64 < nextUpdate) continue;
+                RenderSaveGameChoices();
+                nextUpdate = Environment.TickCount64 + 250;
+            }
+        }
+        finally
+        {
+            if (_candidateScan == scan)
+            {
+                _candidateScan = null;
+                if (!scan.IsCancellationRequested) RenderSaveGameChoices();
+            }
+        }
     }
 
     private void RenderSaveGameChoices()
     {
         var counts = _controller.Settings.SaveConfigs.ToDictionary(config => config.GameId, config => config.Locations.Count);
-        GameIdentity[] visible = _saveGames.Where(game => GameSearch.Matches(_saveGameSearch.Text, game) &&
+        GameIdentity[] visible = _saveGames.Where(game =>
+            (_saveGameCandidates.IsChecked != true || _candidateResults.GetValueOrDefault(game.Id) == true) &&
+            GameSearch.Matches(_saveGameSearch.Text, game) &&
             (_saveGameConfigured.IsChecked != true || counts.GetValueOrDefault(game.Id) > 0) &&
             (_saveGameUnconfigured.IsChecked != true || counts.GetValueOrDefault(game.Id) == 0) &&
             (_saveGameLocal.IsChecked != true || Directory.Exists(game.LocalDirectory))).ToArray();
@@ -264,10 +317,13 @@ public sealed partial class BackupSettingsView
         _saveGame.SelectedItem = _saveGame.Items.OfType<ListViewItem>().FirstOrDefault(item => ((GameIdentity)item.Tag).Id == _saveGameId);
         _refreshingSaveGames = false;
         _saveGameCount.Text = $"{visible.Length} / {_saveGames.Count} 款游戏";
+        if (_candidateScan != null) _saveGameCount.Text += $" · 正在检查候选位置 {_candidateResults.Count} / {_saveGames.Count}";
+        int failed = _candidateResults.Values.Count(result => result == null);
+        if (failed > 0) _saveGameCount.Text += $" · {failed} 款检查失败";
         _saveGameHidden.Visibility = _saveGameId != null && _saveGame.SelectedItem == null ? Visibility.Visible : Visibility.Collapsed;
         _saveGame.Visibility = visible.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _saveGameEmpty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        _saveGameEmpty.Text = _saveGames.Count == 0 ? "暂无游戏。" : "无匹配游戏。";
+        _saveGameEmpty.Text = _saveGames.Count == 0 ? "暂无游戏。" : _candidateScan != null ? "正在检查候选位置…" : "无匹配游戏。";
     }
 
     private void RefreshSaveLocations()
@@ -292,9 +348,6 @@ public sealed partial class BackupSettingsView
             count == 0 ? StatusTone.Neutral : StatusTone.Success));
         if (!Directory.Exists(game?.LocalDirectory)) _saveGameBadges.Children.Add(StatusBadge("未关联", StatusTone.Warning));
         RefreshGameCover(gameId);
-        var configuredPaths = (config?.Locations ?? [])
-            .Select(location => SaveLocationPath(location, game)).Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path!))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         _saveLocationHint.Text = "正在检查存档位置…";
         _saveLocationHint.Visibility = Visibility.Visible;
         _saveRoots.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -304,7 +357,7 @@ public sealed partial class BackupSettingsView
                 string path = SaveLocationPath(location, game) ?? $"{SaveBaseLabel(location.BaseKind)}\\{location.RelativePath}";
                 var row = Stack(6);
                 var labels = Row();
-                labels.Children.Add(StatusBadge(location.IsFile ? "文件" : "文件夹"));
+                labels.Children.Add(SaveTypeBadge(location.IsFile));
                 if (!File.Exists(path) && !Directory.Exists(path)) labels.Children.Add(StatusBadge("路径不存在", StatusTone.Warning));
                 row.Children.Add(labels);
                 row.Children.Add(PathText(path));
@@ -314,30 +367,52 @@ public sealed partial class BackupSettingsView
         _saveRoots.SelectedItem = _saveRoots.Items.OfType<ListViewItem>()
             .FirstOrDefault(row => row.Tag is SaveLocationChoice choice && choice.Location.Id == selectedLocation);
         RefreshOperationControls();
-        if (game != null) _ = LoadSaveSuggestionsAsync(game, configuredPaths);
+        if (game != null) _ = LoadSaveSuggestionsAsync(game);
         else _saveLocationHint.Visibility = Visibility.Collapsed;
     }
 
-    private async Task LoadSaveSuggestionsAsync(GameIdentity game, HashSet<string> configuredPaths)
+    private async Task<SavePathSuggestion[]> AvailableSaveSuggestionsAsync(GameIdentity game, CancellationToken ct)
+    {
+        var suggestions = await _controller.GetSavePathSuggestionsAsync(game, ct);
+        ct.ThrowIfCancellationRequested();
+        // 详情和筛选共用同一规则，扫描期间刚保存的位置也要排除。
+        var config = _controller.Settings.SaveConfigs.FirstOrDefault(item => item.GameId == game.Id);
+        var seen = (config?.Locations ?? []).Select(location => SaveLocationPath(location, game))
+            .Where(path => !string.IsNullOrWhiteSpace(path)).Select(path => NormalizeSavePath(path!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return suggestions.Where(item => seen.Add(NormalizeSavePath(item.Path))).ToArray();
+    }
+
+    private void UpdateCandidateResult(Guid gameId, bool? available)
+    {
+        if (_saveGameCandidates.IsChecked != true) return;
+        if (_candidateResults.TryGetValue(gameId, out bool? previous) && previous == available) return;
+        _candidateResults[gameId] = available;
+        RenderSaveGameChoices();
+    }
+
+    private async Task LoadSaveSuggestionsAsync(GameIdentity game)
     {
         using var scan = new CancellationTokenSource();
         _saveScan = scan;
         try
         {
-            var suggestions = await _controller.GetSavePathSuggestionsAsync(game, scan.Token);
+            var available = await AvailableSaveSuggestionsAsync(game, scan.Token);
             // 即使上一轮已完成磁盘扫描，切换游戏或重新检查后也不能展示过期结果。
             if (scan.IsCancellationRequested || _saveGameId != game.Id) return;
-            var available = suggestions.Where(item => !configuredPaths.Contains(NormalizeSavePath(item.Path)))
-                .DistinctBy(item => NormalizeSavePath(item.Path), StringComparer.OrdinalIgnoreCase).ToArray();
+            UpdateCandidateResult(game.Id, available.Length > 0);
             _saveLocationHint.Text = available.Length > 0 ? $"{available.Length} 个候选位置待确认"
-                : configuredPaths.Count == 0 ? "添加存档文件夹或文件。" : "";
+                : _saveRoots.Items.Count == 0 ? "添加存档文件夹或文件。" : "";
             _saveLocationHint.Visibility = _saveLocationHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             ShowSaveSuggestions(game, available);
         }
         catch (OperationCanceledException) when (scan.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (!scan.IsCancellationRequested) _saveLocationHint.Text = $"无法检查存档位置。{error.Message}";
+            if (!scan.IsCancellationRequested)
+            {
+                UpdateCandidateResult(game.Id, null);
+                _saveLocationHint.Text = $"无法检查存档位置。{error.Message}";
+            }
         }
         finally
         {
@@ -363,7 +438,10 @@ public sealed partial class BackupSettingsView
         foreach (SavePathSuggestion candidate in available)
         {
             var suggestion = Stack(4);
-            suggestion.Children.Add(StatusBadge(candidate.IsFile ? "候选文件" : "候选文件夹", StatusTone.Info));
+            var badge = StatusBadge(candidate.IsFile ? "候选文件" : "候选文件夹", StatusTone.Info);
+            // 标签背景借用卡片内边距，让文字与标题、来源和路径共用左边线。
+            badge.Margin = new Thickness(-badge.Padding.Left - badge.BorderThickness.Left, 0, 0, 0);
+            suggestion.Children.Add(badge);
             suggestion.Children.Add(SecondaryText(candidate.Source));
             suggestion.Children.Add(PathText(candidate.Path));
             var add = new Button { Content = "检查并添加…" };
@@ -471,39 +549,59 @@ public sealed partial class BackupSettingsView
         GameIdentity game = _controller.GetGames().First(g => g.Id == gameId);
         var path = TextInput("存档路径", "输入或粘贴完整路径");
         path.Text = pickedPath ?? (existing == null ? "" : SaveLocationPath(existing, game)) ?? "";
-        var isFile = new CheckBox { Content = "备份单个文件", IsChecked = existing?.IsFile ?? pickedFile };
+        string CurrentPath() => path.Text.Trim().Trim('"');
+        // 尚未生成的路径无法可靠推断类型，编辑时沿用已保存的类型。
+        var missingType = new ComboBox { Header = "路径类型", Visibility = Visibility.Collapsed };
+        AddChoice(missingType, false, "文件夹");
+        AddChoice(missingType, true, "文件");
+        SelectChoice(missingType, existing?.IsFile ?? pickedFile);
         var preview = Note("");
         var error = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
+        var open = OpenSaveFolderButton(CurrentPath, error);
+        var actions = Row();
+        actions.Children.Add(open);
+        if (existing != null)
+        {
+            actions.Children.Add(BrowsePathButton(path, false, game.LocalDirectory));
+            actions.Children.Add(BrowsePathButton(path, true, game.LocalDirectory));
+        }
         var body = Stack();
         body.Children.Add(Note($"游戏：{game.Name}"));
         body.Children.Add(path);
-        if (existing != null)
-        {
-            var browse = Row();
-            browse.Children.Add(BrowsePathButton(path, false, () => isFile.IsChecked = false, game.LocalDirectory));
-            browse.Children.Add(BrowsePathButton(path, true, () => isFile.IsChecked = true, game.LocalDirectory));
-            body.Children.Add(browse);
-        }
-        body.Children.Add(isFile);
+        body.Children.Add(actions);
+        body.Children.Add(missingType);
         body.Children.Add(preview);
         body.Children.Add(error);
         void UpdatePreview()
         {
-            if (!Path.IsPathFullyQualified(path.Text.Trim())) { preview.Text = "请使用游戏专用的存档文件或子文件夹。"; return; }
+            error.IsOpen = false;
+            open.IsEnabled = false;
+            missingType.Visibility = Visibility.Collapsed;
+            string full = CurrentPath();
+            if (!Path.IsPathFullyQualified(full)) { preview.Text = "请使用游戏专用的存档文件或子文件夹。"; return; }
             try
             {
-                SaveLocation description = SaveArchiveService.Describe(path.Text.Trim(), game.LocalDirectory, isFile.IsChecked == true);
-                preview.Text = description.BaseKind == SaveBaseKind.Custom
-                    ? "此路径只保存在本机；在其他设备恢复时需要重新选择位置。"
-                    : $"已自动识别：{SaveBaseLabel(description.BaseKind)} / {description.RelativePath}";
-                if (!File.Exists(path.Text.Trim()) && !Directory.Exists(path.Text.Trim())) preview.Text += "\n当前路径还不存在；产生存档后才会上传。";
+                full = NormalizeSavePath(full);
+                bool? isFile = ExistingPathIsFile(full);
+                SaveLocation description = SaveArchiveService.Describe(full, game.LocalDirectory, isFile ?? Choice(missingType) is true);
+                string location = description.BaseKind == SaveBaseKind.Custom
+                    ? "此路径只保存在本机，在其他设备恢复时需要重新选择位置。"
+                    : $"{SaveBaseLabel(description.BaseKind)} / {description.RelativePath}";
+                if (isFile is bool file)
+                {
+                    open.IsEnabled = true;
+                    preview.Text = (file ? "已识别为文件" : "已识别为文件夹") + " · " + location;
+                }
+                else
+                {
+                    missingType.Visibility = Visibility.Visible;
+                    preview.Text = $"当前路径不存在或无法访问，请确认路径类型。产生存档后才会上传。\n{location}";
+                }
             }
             catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException)
             { preview.Text = "请检查存档路径。"; }
         }
         path.TextChanged += (_, _) => UpdatePreview();
-        isFile.Checked += (_, _) => UpdatePreview();
-        isFile.Unchecked += (_, _) => UpdatePreview();
         UpdatePreview();
         var dialog = NewDialog(existing == null ? "添加存档位置" : "编辑存档位置", body, "保存位置");
         SaveLocation? selected = null;
@@ -513,14 +611,14 @@ public sealed partial class BackupSettingsView
         {
             try
             {
-                string full = path.Text.Trim();
+                string full = CurrentPath();
                 if (!Path.IsPathFullyQualified(full)) throw new InvalidOperationException("请选择或填写完整的存档路径。");
                 full = NormalizeSavePath(full);
                 bool duplicate = config?.Locations.Where(item => item.Id != existing?.Id)
                     .Select(item => SaveLocationPath(item, game)).OfType<string>()
                     .Any(item => string.Equals(NormalizeSavePath(item), full, StringComparison.OrdinalIgnoreCase)) == true;
                 if (duplicate) throw new InvalidOperationException("这个存档位置已加入备份，请编辑已有位置，不需要重复添加。");
-                selected = DescribeSaveLocation(game, full, isFile.IsChecked == true);
+                selected = DescribeSaveLocation(game, full, Choice(missingType) is true, detectType: true);
                 checkedPath = full;
                 error.IsOpen = false;
             }
@@ -562,12 +660,16 @@ public sealed partial class BackupSettingsView
 
     private static string NormalizeSavePath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    private static SaveLocation DescribeSaveLocation(GameIdentity game, string path, bool isFile)
+    private static bool? ExistingPathIsFile(string path) =>
+        File.Exists(path) ? true : Directory.Exists(path) ? false : null;
+
+    private static SaveLocation DescribeSaveLocation(GameIdentity game, string path, bool isFile, bool detectType = false)
     {
         string full = SaveArchiveService.ValidateTarget(path, game.LocalDirectory);
-        if (isFile && Directory.Exists(full)) throw new InvalidOperationException("该路径是文件夹，请取消勾选“备份单个文件”。");
-        if (!isFile && File.Exists(full)) throw new InvalidOperationException("该路径是文件，请勾选“备份单个文件”。");
-        return SaveArchiveService.Describe(full, game.LocalDirectory, isFile);
+        bool? actual = ExistingPathIsFile(full);
+        if (!detectType && actual.HasValue && actual != isFile)
+            throw new InvalidOperationException("所选路径的类型已变化，请重新选择存档文件或文件夹。");
+        return SaveArchiveService.Describe(full, game.LocalDirectory, actual ?? isFile);
     }
 
     private async Task SaveNewLocationsAsync(Guid gameId, GameSaveConfig? config, IReadOnlyList<SaveLocation> locations)

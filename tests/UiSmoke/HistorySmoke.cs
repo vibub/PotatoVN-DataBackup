@@ -48,6 +48,9 @@ public sealed partial class SmokeApp
             Check(left.HasPendingQuery && left.Results.Items.Count == 1, "输入仅筛选，不得直接提交关联。");
             left.Results.SelectedItem = left.Results.Items[0];
             Check(!left.HasPendingQuery && left.SelectedId == cloud[5].Id, "明确点击候选后应提交对应ID。");
+            await EnterGameQueryAsync(right, "星空の旅 星夜旅程 StarlightRunner");
+            Check(right.Results.Items.Count == 1 && right.HasPendingQuery && right.SelectedId == null,
+                "本机恢复搜索应支持原名、中文名与 EXE，输入不得自动关联。");
             right.OnlyLocal.IsChecked = true;
             Check(right.Results.Items.Count == 1, "本机有效目录筛选错误。");
             right.SearchBox.Text = controller.GetGames()[0].LocalDirectory!;
@@ -63,6 +66,11 @@ public sealed partial class SmokeApp
             InvokeButton(FindButton(view, "保存对应关系"));
             await WaitIdleAsync(view);
             Check(controller.Settings.GameMappings.Any(item => item.BackupGameId == cloud[5].Id && item.LocalGameId == controller.GetGames()[0].Id), "保存对应关系应使用显式ID。");
+            await EnterGameQueryAsync(left, "星夜旅程 StarlightRunner VNDB:v6");
+            Check(left.Results.Items.Count == 1 && ((GameSearchItem)((ListViewItem)left.Results.Items[0]).Tag).Id == cloud[5].Id,
+                "已对应的云端游戏应保留来源 ID 并可按本机别名及 EXE 筛选。");
+            await EnterGameQueryAsync(left, "");
+            results.Add("PASS history-aliases: linked cloud search uses local aliases without changing game IDs");
             unmatched.IsChecked = true;
             Check(left.Results.Items.Count == 5 && left.SelectedId == cloud[5].Id, "筛选隐藏当前条目时应保留选择，未匹配数应更新。");
             unmatched.IsChecked = false;
